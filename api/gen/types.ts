@@ -83,7 +83,9 @@ export interface components {
              */
             preamble?: string;
             /**
-             * @description クライアント指定のタイムアウト時間(ミリ秒)。
+             * @description クライアント指定のタイムアウト時間(ミリ秒)。範囲外の値は 400 (INVALID_REQUEST) になる。
+             *     サーバーの上限 (環境変数 EXEC_TIMEOUT_SEC。既定は 10 秒、最大 15 秒) を超える指定は、上限に切り詰める。
+             *     省略した場合は、サーバーの上限を使う。
              * @default 10000
              */
             timeout_ms: number;

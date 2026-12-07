@@ -75,7 +75,9 @@ type RenderTikzRequest struct {
 	// Preamble 追加の LaTeX パッケージまたは TikZ ライブラリ指定。
 	Preamble *string `json:"preamble,omitempty"`
 
-	// TimeoutMs クライアント指定のタイムアウト時間(ミリ秒)。
+	// TimeoutMs クライアント指定のタイムアウト時間(ミリ秒)。範囲外の値は 400 (INVALID_REQUEST) になる。
+	// サーバーの上限 (環境変数 EXEC_TIMEOUT_SEC。既定は 10 秒、最大 15 秒) を超える指定は、上限に切り詰める。
+	// 省略した場合は、サーバーの上限を使う。
 	TimeoutMs *int `json:"timeout_ms,omitempty"`
 }
 

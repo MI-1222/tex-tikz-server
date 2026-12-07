@@ -4,11 +4,16 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"time"
 
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
 
 	"tex-tikz-server/api/gen"
 )
+
+// ServerWriteTimeout は HTTP サーバーが応答を書き終えるまでの期限。
+// 超えると利用者には応答が届かないため、レンダリングの期限の最大値より長くする。
+const ServerWriteTimeout = 30 * time.Second
 
 // NewServerInterface は ssi を、ルーターに登録できる gen.ServerInterface に変換する。
 //

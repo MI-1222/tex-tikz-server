@@ -276,6 +276,98 @@ func TestRenderTikz_Format(t *testing.T) {
 	}
 }
 
+// TestRenderTikz_TimeoutMs は timeout_ms の範囲の検査と、エンジンに渡す期限を検証する。
+func TestRenderTikz_TimeoutMs(t *testing.T) {
+	const invalidMessage = "timeout_ms フィールドは 1000 以上 15000 以下で指定してください。"
+
+	testCases := []struct {
+		name        string
+		execTimeout time.Duration // NewHandler に渡す期限の上限。
+		body        string
+		primed      bool // 事前に同じ code を描画してキャッシュに入れるか。
+		wantStatus  int
+		wantTimeout time.Duration // エンジンに渡る期限 (200 の場合のみ)。
+	}{
+		{name: "省略", execTimeout: 10 * time.Second, body: `{"code":"x"}`, wantStatus: http.StatusOK, wantTimeout: 10 * time.Second},
+		{name: "null", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":null}`, wantStatus: http.StatusOK, wantTimeout: 10 * time.Second},
+		{name: "下限", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":1000}`, wantStatus: http.StatusOK, wantTimeout: time.Second},
+		{name: "上限", execTimeout: 15 * time.Second, body: `{"code":"x","timeout_ms":15000}`, wantStatus: http.StatusOK, wantTimeout: 15 * time.Second},
+		{name: "指定がサーバーの上限を超過", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":15000}`, wantStatus: http.StatusOK, wantTimeout: 10 * time.Second},
+		{name: "省略でサーバーの上限が短い", execTimeout: 5 * time.Second, body: `{"code":"x"}`, wantStatus: http.StatusOK, wantTimeout: 5 * time.Second},
+		{name: "省略でサーバーの上限が長い", execTimeout: time.Hour, body: `{"code":"x"}`, wantStatus: http.StatusOK, wantTimeout: 15 * time.Second},
+		{name: "指定ありでサーバーの上限が長い", execTimeout: time.Hour, body: `{"code":"x","timeout_ms":2000}`, wantStatus: http.StatusOK, wantTimeout: 2 * time.Second},
+		{name: "サーバーの上限が未設定", execTimeout: 0, body: `{"code":"x"}`, wantStatus: http.StatusOK, wantTimeout: 10 * time.Second},
+		{name: "負の値", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":-1}`, wantStatus: http.StatusBadRequest},
+		{name: "ゼロ", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":0}`, wantStatus: http.StatusBadRequest},
+		{name: "下限未満", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":999}`, wantStatus: http.StatusBadRequest},
+		{name: "上限超過", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":15001}`, wantStatus: http.StatusBadRequest},
+		{name: "乗算が桁あふれする値", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":9223372036855}`, wantStatus: http.StatusBadRequest},
+		{name: "int64 の最大値", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":9223372036854775807}`, wantStatus: http.StatusBadRequest},
+		// 2^58 + 2000。ミリ秒から time.Duration への乗算が桁あふれして 2 秒になるため、変換後の検査では弾けない。
+		{name: "乗算が範囲内に回り込む値", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":288230376151713744}`, wantStatus: http.StatusBadRequest},
+		{name: "キャッシュ済みの code に範囲外", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":60000}`, primed: true, wantStatus: http.StatusBadRequest},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			var gotTimeout time.Duration
+			engine := &mockTeXEngine{
+				renderFunc: func(ctx context.Context, opts tex.RenderOptions) (*tex.RenderOutput, error) {
+					called = true
+					gotTimeout = opts.Timeout
+					return &tex.RenderOutput{SVG: "<svg>x</svg>"}, nil
+				},
+			}
+			r := chi.NewRouter()
+			h := handler.NewHandler(engine, cache.New(10), tc.execTimeout)
+			gen.HandlerFromMux(handler.NewServerInterface(h), r)
+
+			post := func(body string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/render/tikz", strings.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				r.ServeHTTP(rec, req)
+				return rec
+			}
+
+			if tc.primed {
+				if rec := post(`{"code":"x"}`); rec.Code != http.StatusOK || !called {
+					t.Fatalf("事前の描画に失敗しました: %d, body=%s", rec.Code, rec.Body.String())
+				}
+				called = false
+			}
+
+			rec := post(tc.body)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("ステータスコードが不正です: 期待値=%d, 実際=%d, body=%s", tc.wantStatus, rec.Code, rec.Body.String())
+			}
+			if wantCalled := tc.wantStatus == http.StatusOK; called != wantCalled {
+				t.Errorf("エンジンの呼び出しの有無が不正です: 期待値=%t, 実際=%t", wantCalled, called)
+			}
+
+			if tc.wantStatus == http.StatusOK {
+				if gotTimeout != tc.wantTimeout {
+					t.Errorf("エンジンに渡る期限が不正です: 期待値=%s, 実際=%s", tc.wantTimeout, gotTimeout)
+				}
+				if gotTimeout >= handler.ServerWriteTimeout {
+					t.Errorf("期限が応答の書き出し期限以上です: 期限=%s, 書き出し期限=%s", gotTimeout, handler.ServerWriteTimeout)
+				}
+				return
+			}
+
+			var resp gen.ErrorResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("JSON パースに失敗しました: %v, body=%s", err, rec.Body.String())
+			}
+			if resp.Status != "error" || resp.ErrorCode != "INVALID_REQUEST" || resp.Message != invalidMessage {
+				t.Errorf("エラー応答の内容が不正です: %+v", resp)
+			}
+		})
+	}
+}
+
 // TestRenderTikz_CompileError は TeX コンパイルエラー時の 422 応答を検証する。
 func TestRenderTikz_CompileError(t *testing.T) {
 	c := cache.New(10)
