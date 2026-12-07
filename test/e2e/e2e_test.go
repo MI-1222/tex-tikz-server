@@ -19,6 +19,7 @@ import (
 	"tex-tikz-server/internal/cache"
 	"tex-tikz-server/internal/handler"
 	"tex-tikz-server/internal/tex"
+	"tex-tikz-server/test/testenv"
 )
 
 const defaultTestAPIKey = "e2e_secret_test_key_12345"
@@ -157,6 +158,8 @@ func TestE2E_Docs(t *testing.T) {
 
 // TestE2E_RenderTikz_Basic は基本的な TikZ 図形のレンダリングを検証する。
 func TestE2E_RenderTikz_Basic(t *testing.T) {
+	testenv.SkipWithoutTeXOrServer(t)
+
 	baseURL, cleanup := getTestServerURL(t)
 	defer cleanup()
 
@@ -194,6 +197,8 @@ func TestE2E_RenderTikz_Basic(t *testing.T) {
 
 // TestE2E_RenderTikz_JapaneseText は日本語テキスト(明朝/ゴシック)を含むレンダリングを検証する。
 func TestE2E_RenderTikz_JapaneseText(t *testing.T) {
+	testenv.SkipWithoutTeXOrServer(t)
+
 	baseURL, cleanup := getTestServerURL(t)
 	defer cleanup()
 
@@ -223,6 +228,8 @@ func TestE2E_RenderTikz_JapaneseText(t *testing.T) {
 
 // TestE2E_RenderTikz_CacheHit は同一リクエストによるキャッシュヒットと高速応答を検証する。
 func TestE2E_RenderTikz_CacheHit(t *testing.T) {
+	testenv.SkipWithoutTeXOrServer(t)
+
 	baseURL, cleanup := getTestServerURL(t)
 	defer cleanup()
 
@@ -276,6 +283,8 @@ func TestE2E_RenderTikz_CacheHit(t *testing.T) {
 
 // TestE2E_RenderTikz_CompileError は不正な TikZ コードによる 422 応答を検証する。
 func TestE2E_RenderTikz_CompileError(t *testing.T) {
+	testenv.SkipWithoutTeXOrServer(t)
+
 	baseURL, cleanup := getTestServerURL(t)
 	defer cleanup()
 

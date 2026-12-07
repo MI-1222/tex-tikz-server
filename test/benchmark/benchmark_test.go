@@ -18,6 +18,7 @@ import (
 	"tex-tikz-server/internal/cache"
 	"tex-tikz-server/internal/handler"
 	"tex-tikz-server/internal/tex"
+	"tex-tikz-server/test/testenv"
 )
 
 const benchmarkAPIKey = "bench_secret_key_12345"
@@ -107,6 +108,8 @@ func BenchmarkHandler_CacheHit(b *testing.B) {
 
 // TestLoad_ConcurrentCompiles は複数 Goroutine からの同時コンパイル時のセマフォ制御と安定性を検証する。
 func TestLoad_ConcurrentCompiles(t *testing.T) {
+	testenv.SkipWithoutTeX(t)
+
 	// fonts ディレクトリパスの解決
 	fontDir := "fonts"
 	if _, err := os.Stat(fontDir); os.IsNotExist(err) {
