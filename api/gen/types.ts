@@ -76,7 +76,7 @@ export interface components {
              * @default svg
              * @enum {string}
              */
-            format: "svg";
+            format?: "svg";
             /**
              * @description 追加の LaTeX パッケージまたは TikZ ライブラリ指定。
              * @example \usetikzlibrary{arrows.meta}
@@ -86,9 +86,9 @@ export interface components {
              * @description クライアント指定のタイムアウト時間(ミリ秒)。範囲外の値は 400 (INVALID_REQUEST) になる。
              *     サーバーの上限 (環境変数 EXEC_TIMEOUT_SEC。既定は 10 秒、最大 15 秒) を超える指定は、上限に切り詰める。
              *     省略した場合は、サーバーの上限を使う。
-             * @default 10000
+             * @example 10000
              */
-            timeout_ms: number;
+            timeout_ms?: number;
         };
         /** @description TikZ レンダリング成功レスポンススキーマ。 */
         RenderTikzResponse: {

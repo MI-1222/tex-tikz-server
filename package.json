@@ -9,7 +9,7 @@
     "test": "test"
   },
   "scripts": {
-    "gen:ts": "openapi-typescript api/openapi.yaml -o api/gen/types.ts"
+    "gen:ts": "openapi-typescript api/openapi.yaml -o api/gen/types.ts --default-non-nullable=false"
   },
   "devDependencies": {
     "openapi-typescript": "^7.13.0"
