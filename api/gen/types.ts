@@ -251,6 +251,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description リクエストボディが上限 (1 MiB) を超過 (error_code は PAYLOAD_TOO_LARGE) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description TeX / TikZ コンパイルエラー */
             422: {
                 headers: {

@@ -344,6 +344,20 @@ func (response RenderTikz401JSONResponse) VisitRenderTikzResponse(w http.Respons
 	return err
 }
 
+type RenderTikz413JSONResponse ErrorResponse
+
+func (response RenderTikz413JSONResponse) VisitRenderTikzResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type RenderTikz422JSONResponse CompileErrorResponse
 
 func (response RenderTikz422JSONResponse) VisitRenderTikzResponse(w http.ResponseWriter) error {

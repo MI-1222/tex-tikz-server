@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -365,6 +367,113 @@ func TestRenderTikz_TimeoutMs(t *testing.T) {
 				t.Errorf("エラー応答の内容が不正です: %+v", resp)
 			}
 		})
+	}
+}
+
+// TestRenderTikz_BodyLimit はリクエスト本文が 1 MiB を超えると 413 になり、
+// レンダリングを実行しないことを検証する。
+func TestRenderTikz_BodyLimit(t *testing.T) {
+	const requestID = "test-request-id"
+	const limit = 1 << 20
+	const prefix, suffix = `{"code":"`, `"}`
+
+	// bodyOfSize は全体が size バイトになる、JSON として正しい本文を返す。
+	bodyOfSize := func(size int) string {
+		return prefix + strings.Repeat("a", size-len(prefix)-len(suffix)) + suffix
+	}
+
+	testCases := []struct {
+		name          string
+		body          string
+		unknownLength bool // Content-Length が分からない状態にする。
+		wantStatus    int
+	}{
+		{name: "上限ちょうど", body: bodyOfSize(limit), wantStatus: http.StatusOK},
+		{name: "上限を 1 バイト超過", body: bodyOfSize(limit + 1), wantStatus: http.StatusRequestEntityTooLarge},
+		{name: "長さが不明で超過", body: bodyOfSize(2 * limit), unknownLength: true, wantStatus: http.StatusRequestEntityTooLarge},
+		{name: "JSON の後ろの改行で超過", body: bodyOfSize(limit) + "\n", wantStatus: http.StatusRequestEntityTooLarge},
+		{name: "小さい JSON の後ろの空白で超過", body: bodyOfSize(32) + strings.Repeat(" ", limit), wantStatus: http.StatusRequestEntityTooLarge},
+		{name: "JSON でない内容で超過", body: strings.Repeat("x", 2*limit), wantStatus: http.StatusRequestEntityTooLarge},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logBuf bytes.Buffer
+			originalOutput := log.Writer()
+			log.SetOutput(&logBuf)
+			t.Cleanup(func() { log.SetOutput(originalOutput) })
+
+			called := false
+			engine := &mockTeXEngine{
+				renderFunc: func(ctx context.Context, opts tex.RenderOptions) (*tex.RenderOutput, error) {
+					called = true
+					return &tex.RenderOutput{SVG: "<svg></svg>"}, nil
+				},
+			}
+			r := chimiddleware.RequestID(setupTestServer(engine, cache.New(10)))
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/render/tikz", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(chimiddleware.RequestIDHeader, requestID)
+			if tc.unknownLength {
+				req.ContentLength = -1
+			}
+			rec := httptest.NewRecorder()
+
+			r.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("ステータスコードが不正です: 期待値=%d, 実際=%d", tc.wantStatus, rec.Code)
+			}
+			if wantCalled := tc.wantStatus == http.StatusOK; called != wantCalled {
+				t.Errorf("エンジンの実行の有無が不正です: 期待値=%t, 実際=%t", wantCalled, called)
+			}
+			if tc.wantStatus == http.StatusOK {
+				return
+			}
+
+			if got := rec.Header().Get("Content-Type"); got != "application/json" {
+				t.Errorf("Content-Type が不正です: %q", got)
+			}
+			var resp gen.ErrorResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("JSON パースに失敗しました: %v, body=%s", err, rec.Body.String())
+			}
+			const wantMsg = "リクエストボディが大きすぎます。1 MiB (1048576 バイト) 以内にしてください。"
+			if resp.Status != "error" || resp.ErrorCode != "PAYLOAD_TOO_LARGE" || resp.Message != wantMsg {
+				t.Errorf("エラー応答の内容が不正です: %+v", resp)
+			}
+			if got := logBuf.String(); !strings.Contains(got, requestID) || !strings.Contains(got, "PAYLOAD_TOO_LARGE") {
+				t.Errorf("ログの内容が不正です: %s", got)
+			}
+		})
+	}
+}
+
+// TestRenderTikz_BodyReadError は本文の受信が途中で失敗した場合に、
+// 受信できた部分が JSON として完結していても 400 になり、レンダリングを実行しないことを検証する。
+func TestRenderTikz_BodyReadError(t *testing.T) {
+	called := false
+	engine := &mockTeXEngine{
+		renderFunc: func(ctx context.Context, opts tex.RenderOptions) (*tex.RenderOutput, error) {
+			called = true
+			return &tex.RenderOutput{SVG: "<svg></svg>"}, nil
+		},
+	}
+	r := setupTestServer(engine, cache.New(10))
+
+	body := io.MultiReader(strings.NewReader(`{"code":"x"}`), iotest.ErrReader(io.ErrUnexpectedEOF))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/render/tikz", body)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"error_code":"INVALID_REQUEST"`) {
+		t.Errorf("応答が不正です: status=%d, body=%s", rec.Code, rec.Body.String())
+	}
+	if called {
+		t.Error("本文の受信に失敗した要求でレンダリングを実行しました。")
 	}
 }
 
