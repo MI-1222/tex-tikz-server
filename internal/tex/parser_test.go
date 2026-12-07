@@ -2,6 +2,7 @@ package tex
 
 import (
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -108,5 +109,41 @@ func TestExtractLogFromWorkspace(t *testing.T) {
 	fallbackRes := ExtractLogFromWorkspace(wsEmpty, []byte("! Error from fallback stdout."))
 	if fallbackRes.Summary != "! Error from fallback stdout." {
 		t.Errorf("フォールバック出力から正しく抽出されていません: got %s", fallbackRes.Summary)
+	}
+}
+
+// TestExtractLogFromWorkspace_LargeLog は大きな main.log を解析する場合に、
+// ログ全体をメモリに載せず、最初のエラー行と末尾が取れることをテストする。
+func TestExtractLogFromWorkspace_LargeLog(t *testing.T) {
+	ws, err := NewWorkspace()
+	if err != nil {
+		t.Fatalf("NewWorkspace() エラー: %v", err)
+	}
+	defer func() {
+		_ = ws.Cleanup()
+	}()
+
+	logContent := "! First error.\n" +
+		strings.Repeat("long message line\n", 500_000) +
+		"! Emergency stop.\n"
+	if err := ws.WriteFile("main.log", []byte(logContent)); err != nil {
+		t.Fatalf("WriteFile エラー: %v", err)
+	}
+
+	// TotalAlloc は解放の有無によらず増えるため、解析中に確保した量が分かる。
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	res := ExtractLogFromWorkspace(ws, nil)
+	runtime.ReadMemStats(&after)
+
+	const maxAllocBytes = 1 << 20
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > maxAllocBytes {
+		t.Errorf("解析で確保した量が上限を超えています: %d bytes (ログは %d bytes)", allocated, len(logContent))
+	}
+	if res.Summary != "! First error." {
+		t.Errorf("最初のエラー行が取れていません: got %q", res.Summary)
+	}
+	if !strings.HasSuffix(res.Tail, "! Emergency stop.") {
+		t.Errorf("ログの末尾が取れていません: got %q", res.Tail)
 	}
 }
