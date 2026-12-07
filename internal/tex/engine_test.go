@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -186,6 +187,103 @@ func TestEngine_Render_Timeout(t *testing.T) {
 
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("期待されるエラーは context.Canceled ですが、got: %v", err)
+	}
+}
+
+// TestEngine_Render_TimeoutStage は期限切れのエラーが context のエラーを保持し、
+// どの段階で中断したかと、コマンドの実行中の中断では実行枠を待った時間を示すことをテストする。
+func TestEngine_Render_TimeoutStage(t *testing.T) {
+	// exec で置き換え、期限切れの強制終了の後に子プロセスが残らないようにする。
+	slowCmd := filepath.Join(t.TempDir(), "slow")
+	if err := os.WriteFile(slowCmd, []byte("#!/bin/sh\nexec sleep 10\n"), 0o755); err != nil {
+		t.Fatalf("待機するコマンドの作成に失敗しました: %v", err)
+	}
+
+	testCases := []struct {
+		name      string
+		compiler  Compiler
+		fillSlots bool
+		// releaseAfter が正の場合は、埋めた実行枠をこの時間の後に空ける。
+		releaseAfter time.Duration
+		wantStage    string
+	}{
+		{
+			name:      "実行枠の待機中",
+			compiler:  Compiler{UplatexCmd: "echo", DvisvgmCmd: "echo"},
+			fillSlots: true,
+			wantStage: "実行枠の待機",
+		},
+		{
+			name:      "uplatexの実行中",
+			compiler:  Compiler{UplatexCmd: slowCmd, DvisvgmCmd: "echo"},
+			wantStage: "uplatex の実行",
+		},
+		{
+			name:      "dvisvgmの実行中",
+			compiler:  Compiler{UplatexCmd: "echo", DvisvgmCmd: slowCmd},
+			wantStage: "dvisvgm の実行",
+		},
+		{
+			name:         "実行枠を待った後のuplatexの実行中",
+			compiler:     Compiler{UplatexCmd: slowCmd, DvisvgmCmd: "echo"},
+			fillSlots:    true,
+			releaseAfter: 500 * time.Millisecond,
+			wantStage:    "uplatex の実行",
+		},
+		{
+			name:         "実行枠を待った後のdvisvgmの実行中",
+			compiler:     Compiler{UplatexCmd: "echo", DvisvgmCmd: slowCmd},
+			fillSlots:    true,
+			releaseAfter: 500 * time.Millisecond,
+			wantStage:    "dvisvgm の実行",
+		},
+	}
+
+	waitPattern := regexp.MustCompile(`実行枠の待機 ([^)]+)\)`)
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			engine, err := NewEngine(EngineConfig{Compiler: &tc.compiler, MaxConcurrency: 1})
+			if err != nil {
+				t.Fatalf("NewEngine() エラー: %v", err)
+			}
+			if tc.fillSlots {
+				engine.sem <- struct{}{}
+			}
+			if tc.releaseAfter > 0 {
+				time.AfterFunc(tc.releaseAfter, func() { <-engine.sem })
+			}
+
+			_, err = engine.Render(context.Background(), RenderOptions{
+				Code:    `\draw (0,0) -- (1,1);`,
+				Timeout: time.Second,
+			})
+
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("期限切れのエラーではありません: %v", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantStage) {
+				t.Errorf("中断した段階 %q がありません: %v", tc.wantStage, err)
+			}
+
+			// 実行枠を最後まで取れなかった場合は、待った時間が期限そのものになるため調べない。
+			if tc.fillSlots && tc.releaseAfter == 0 {
+				return
+			}
+			matched := waitPattern.FindStringSubmatch(err.Error())
+			if matched == nil {
+				t.Fatalf("実行枠を待った時間がありません: %v", err)
+			}
+			waited, parseErr := time.ParseDuration(matched[1])
+			if parseErr != nil {
+				t.Fatalf("実行枠を待った時間の解析に失敗しました: %v", parseErr)
+			}
+			// 計測の開始の遅れと負荷による揺れを見込み、幅を持たせて比べる。
+			minWait, maxWait := tc.releaseAfter*4/5, tc.releaseAfter+200*time.Millisecond
+			if waited < minWait || waited > maxWait {
+				t.Errorf("実行枠を待った時間が不正です: %s (期待値は %s 以上 %s 以下)", waited, minWait, maxWait)
+			}
+		})
 	}
 }
 

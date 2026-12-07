@@ -4,8 +4,11 @@ package handler
 import (
 	"context"
 	"errors"
+	"log"
 	"strings"
 	"time"
+
+	chimiddleware "github.com/go-chi/chi/v5/middleware"
 
 	"tex-tikz-server/api/gen"
 	"tex-tikz-server/internal/cache"
@@ -56,6 +59,11 @@ func (h *Handler) CheckHealth(ctx context.Context, request gen.CheckHealthReques
 }
 
 // RenderTikz は TikZ レンダリングエンドポイント (POST /api/v1/render/tikz) のハンドラー。
+//
+// 422 と 504 を返す場合は、要約を 1 行でログに出す。
+// 422 はエラーの要約 (先頭の 200 文字まで) と原因、504 は期限と中断の理由 (段階と、実行枠を待った時間) を記録し、
+// リクエストの code と preamble の全体や TeX のログは記録しない。
+// ログにリクエスト ID を含めるには、ルーターに chi の middleware.RequestID が必要。
 func (h *Handler) RenderTikz(ctx context.Context, request gen.RenderTikzRequestObject) (gen.RenderTikzResponseObject, error) {
 	startTime := time.Now()
 
@@ -121,6 +129,9 @@ func (h *Handler) RenderTikz(ctx context.Context, request gen.RenderTikzRequestO
 		// コンパイルエラーのハンドリング
 		var compileErr *tex.CompileError
 		if errors.As(err, &compileErr) {
+			// 要約は利用者の入力に由来する文字列を含みうるため、長さを制限し、%q で 1 行に収める。
+			log.Printf("[%s] TikZ のレンダリングに失敗しました (COMPILATION_FAILED): %.200q (原因: %v)",
+				chimiddleware.GetReqID(ctx), compileErr.Message, compileErr.Cause)
 			return gen.RenderTikz422JSONResponse{
 				Status:    "error",
 				ErrorCode: "COMPILATION_FAILED",
@@ -131,6 +142,8 @@ func (h *Handler) RenderTikz(ctx context.Context, request gen.RenderTikzRequestO
 
 		// タイムアウトエラーのハンドリング
 		if errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "タイムアウト") {
+			log.Printf("[%s] TikZ のレンダリングに失敗しました (TIMEOUT): 期限 %s: %q",
+				chimiddleware.GetReqID(ctx), timeout, err.Error())
 			return gen.RenderTikz504JSONResponse{
 				Status:    "error",
 				ErrorCode: "TIMEOUT",

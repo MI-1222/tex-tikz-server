@@ -6,9 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -357,6 +360,147 @@ func TestErrorResponses(t *testing.T) {
 				t.Errorf("ログが 1 行ではありません: %q", logged)
 			}
 		})
+	}
+}
+
+// TestRenderTikz_FailureLog は 422 と 504 を返すときに、
+// 要約がリクエスト ID とともに 1 行でログに出て、利用者の入力と TeX のログは出ないことを検証する。
+func TestRenderTikz_FailureLog(t *testing.T) {
+	const requestID = "test-request-id"
+	const userCode = "USER-CODE-MARKER"
+	const userPreamble = "USER-PREAMBLE-MARKER"
+	const texLog = "TEX-LOG-MARKER"
+
+	testCases := []struct {
+		name       string
+		renderErr  error
+		wantStatus int
+		wantLog    []string
+		hidden     []string
+	}{
+		{
+			name: "コンパイルエラー",
+			renderErr: &tex.CompileError{
+				Message: "! Undefined control sequence.\nsecond line",
+				Log:     texLog,
+				Cause:   errors.New("exit status 1"),
+			},
+			wantStatus: http.StatusUnprocessableEntity,
+			wantLog:    []string{"COMPILATION_FAILED", `! Undefined control sequence.\nsecond line`, "exit status 1"},
+		},
+		{
+			name: "長い要約の切り詰め",
+			renderErr: &tex.CompileError{
+				Message: "! " + strings.Repeat("あ", 198) + "OVERFLOW",
+				Log:     texLog,
+				Cause:   errors.New("exit status 1"),
+			},
+			wantStatus: http.StatusUnprocessableEntity,
+			wantLog:    []string{"! " + strings.Repeat("あ", 198) + `"`},
+			hidden:     []string{"OVERFLOW"},
+		},
+		{
+			name:       "タイムアウト",
+			renderErr:  fmt.Errorf("uplatex の実行を中断: %w", context.DeadlineExceeded),
+			wantStatus: http.StatusGatewayTimeout,
+			wantLog:    []string{"TIMEOUT", "期限 2s", "uplatex の実行を中断: context deadline exceeded"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := &mockTeXEngine{
+				renderFunc: func(ctx context.Context, opts tex.RenderOptions) (*tex.RenderOutput, error) {
+					return nil, tc.renderErr
+				},
+			}
+			r := chimiddleware.RequestID(setupTestServer(engine, cache.New(10)))
+
+			var logBuf bytes.Buffer
+			originalOutput := log.Writer()
+			log.SetOutput(&logBuf)
+			t.Cleanup(func() { log.SetOutput(originalOutput) })
+
+			reqBody := `{"code":"` + userCode + `","preamble":"` + userPreamble + `","timeout_ms":2000}`
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/render/tikz", strings.NewReader(reqBody))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(chimiddleware.RequestIDHeader, requestID)
+			rec := httptest.NewRecorder()
+
+			r.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("ステータスコードが不正です: 期待値=%d, 実際=%d, body=%s", tc.wantStatus, rec.Code, rec.Body.String())
+			}
+
+			logged := logBuf.String()
+			for _, s := range append([]string{requestID}, tc.wantLog...) {
+				if !strings.Contains(logged, s) {
+					t.Errorf("ログに %q がありません: %q", s, logged)
+				}
+			}
+			for _, s := range append([]string{userCode, userPreamble, texLog}, tc.hidden...) {
+				if strings.Contains(logged, s) {
+					t.Errorf("ログに記録しない内容 %q が含まれています: %q", s, logged)
+				}
+			}
+			if strings.Count(logged, "\n") != 1 {
+				t.Errorf("ログが 1 行ではありません: %q", logged)
+			}
+		})
+	}
+}
+
+// TestRenderTikz_CompileErrorLog は実際の tex.Engine が main.log から要約を取り出す場合に、
+// ログには最初の ! の行だけが出て、main.log の残りと利用者の入力は出ないことを検証する。
+func TestRenderTikz_CompileErrorLog(t *testing.T) {
+	// 入力を含む main.tex を main.log に写し、ログ全体が記録されれば分かるようにする。
+	fakeUplatex := filepath.Join(t.TempDir(), "uplatex")
+	script := "#!/bin/sh\n" +
+		"printf 'This is e-upTeX\\n! Undefined control sequence.\\n' > main.log\n" +
+		"cat main.tex >> main.log\n" +
+		"exit 1\n"
+	if err := os.WriteFile(fakeUplatex, []byte(script), 0o755); err != nil {
+		t.Fatalf("偽の uplatex の作成に失敗しました: %v", err)
+	}
+	engine, err := tex.NewEngine(tex.EngineConfig{
+		Compiler: &tex.Compiler{UplatexCmd: fakeUplatex},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine() エラー: %v", err)
+	}
+	r := setupTestServer(engine, cache.New(10))
+
+	var logBuf bytes.Buffer
+	originalOutput := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(originalOutput) })
+
+	reqBody := `{"code":"USER-CODE-MARKER","preamble":"% USER-PREAMBLE-MARKER"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/render/tikz", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("ステータスコードが不正です: 期待値=%d, 実際=%d, body=%s", http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	}
+	// 応答の log には入力が含まれる。含まれなければ、下の検査は何も確かめていない。
+	for _, s := range []string{"USER-CODE-MARKER", "USER-PREAMBLE-MARKER"} {
+		if !strings.Contains(rec.Body.String(), s) {
+			t.Fatalf("応答の log に %q がありません: %s", s, rec.Body.String())
+		}
+	}
+
+	logged := logBuf.String()
+	if !strings.Contains(logged, `"! Undefined control sequence."`) || !strings.Contains(logged, "exit status 1") {
+		t.Errorf("ログに要約か原因がありません: %q", logged)
+	}
+	for _, s := range []string{"USER-CODE-MARKER", "USER-PREAMBLE-MARKER", "This is e-upTeX"} {
+		if strings.Contains(logged, s) {
+			t.Errorf("ログに記録しない内容 %q が含まれています: %q", s, logged)
+		}
 	}
 }
 
