@@ -2,9 +2,11 @@
 package handler_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	chimiddleware "github.com/go-chi/chi/v5/middleware"
 
 	"tex-tikz-server/api/gen"
 	"tex-tikz-server/internal/cache"
@@ -37,7 +40,7 @@ func (m *mockTeXEngine) Render(ctx context.Context, opts tex.RenderOptions) (*te
 // setupTestServer はテスト用の chi.Mux ルーターを構築する。
 func setupTestServer(engine handler.TeXRenderer, c handler.ResultCacher) *chi.Mux {
 	h := handler.NewHandler(engine, c, 5*time.Second)
-	strictHandler := gen.NewStrictHandler(h, nil)
+	strictHandler := handler.NewServerInterface(h)
 
 	r := chi.NewRouter()
 	handler.RegisterDocsHandlers(r)
@@ -248,6 +251,150 @@ func TestRenderTikz_Timeout(t *testing.T) {
 	body := rec.Body.String()
 	if !strings.Contains(body, "TIMEOUT") {
 		t.Errorf("504 レスポンスの内容が不正です: %s", body)
+	}
+}
+
+// TestErrorResponses は 400 と 500 の応答が ErrorResponse の JSON であり、
+// エラーの詳細が応答に含まれずログにだけ出ることを検証する。
+func TestErrorResponses(t *testing.T) {
+	const requestID = "test-request-id"
+	const invalidMessage = "リクエストボディの解析に失敗しました。JSON の形式と各フィールドの型を確認してください。"
+	const internalDetail = "dvisvgm 実行エラー: exit status 1 (stderr: ERROR: path=/tmp/tikz-job-123\nsecond line)"
+
+	engine := &mockTeXEngine{
+		renderFunc: func(ctx context.Context, opts tex.RenderOptions) (*tex.RenderOutput, error) {
+			return nil, errors.New(internalDetail)
+		},
+	}
+	r := chimiddleware.RequestID(setupTestServer(engine, cache.New(10)))
+
+	testCases := []struct {
+		name       string
+		body       string
+		wantStatus int
+		wantCode   string
+		wantMsg    string
+		wantLog    string
+		hidden     []string
+	}{
+		{
+			name:       "不正なJSON",
+			body:       `{"code":`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "INVALID_REQUEST",
+			wantMsg:    invalidMessage,
+			wantLog:    "unexpected EOF",
+			hidden:     []string{"unexpected EOF", "decode"},
+		},
+		{
+			name:       "空の本文",
+			body:       ``,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "INVALID_REQUEST",
+			wantMsg:    invalidMessage,
+			wantLog:    "EOF",
+			hidden:     []string{"EOF", "decode"},
+		},
+		{
+			name:       "型の違う値",
+			body:       `{"code":123}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "INVALID_REQUEST",
+			wantMsg:    invalidMessage,
+			wantLog:    "cannot unmarshal number",
+			hidden:     []string{"unmarshal", "RenderTikzRequest"},
+		},
+		{
+			name:       "エンジンの内部エラー",
+			body:       `{"code":"\\draw (0,0) -- (1,1);"}`,
+			wantStatus: http.StatusInternalServerError,
+			wantCode:   "INTERNAL_ERROR",
+			wantMsg:    "サーバー内部でエラーが発生しました。",
+			wantLog:    `path=/tmp/tikz-job-123\nsecond line`,
+			hidden:     []string{"dvisvgm", "/tmp/", "stderr"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logBuf bytes.Buffer
+			originalOutput := log.Writer()
+			log.SetOutput(&logBuf)
+			t.Cleanup(func() { log.SetOutput(originalOutput) })
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/render/tikz", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(chimiddleware.RequestIDHeader, requestID)
+			rec := httptest.NewRecorder()
+
+			r.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("ステータスコードが不正です: 期待値=%d, 実際=%d, body=%s", tc.wantStatus, rec.Code, rec.Body.String())
+			}
+			if got := rec.Header().Get("Content-Type"); got != "application/json" {
+				t.Errorf("Content-Type が不正です: %q", got)
+			}
+
+			var resp gen.ErrorResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("JSON パースに失敗しました: %v, body=%s", err, rec.Body.String())
+			}
+			if resp.Status != "error" || resp.ErrorCode != tc.wantCode || resp.Message != tc.wantMsg {
+				t.Errorf("エラー応答の内容が不正です: %+v", resp)
+			}
+			for _, s := range tc.hidden {
+				if strings.Contains(rec.Body.String(), s) {
+					t.Errorf("応答に内部の詳細 %q が含まれています: %s", s, rec.Body.String())
+				}
+			}
+
+			logged := logBuf.String()
+			if !strings.Contains(logged, requestID) || !strings.Contains(logged, tc.wantLog) {
+				t.Errorf("ログにリクエスト ID か詳細がありません: %q", logged)
+			}
+			if strings.Count(logged, "\n") != 1 {
+				t.Errorf("ログが 1 行ではありません: %q", logged)
+			}
+		})
+	}
+}
+
+// failingWriter は本文の書き込みに必ず失敗する http.ResponseWriter。
+type failingWriter struct {
+	*httptest.ResponseRecorder
+}
+
+func (w failingWriter) Write([]byte) (int, error) {
+	return 0, errors.New("connection reset by peer")
+}
+
+// TestErrorLog_ResponseWriteFailure は状態コードの送信後に本文の書き出しが失敗した場合、
+// 送っていない状態コードをログに記録しないことを検証する。
+func TestErrorLog_ResponseWriteFailure(t *testing.T) {
+	const requestID = "test-request-id"
+	r := chimiddleware.RequestID(setupTestServer(&mockTeXEngine{}, cache.New(10)))
+
+	var logBuf bytes.Buffer
+	originalOutput := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(originalOutput) })
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/render/tikz", strings.NewReader(`{"code":"x"}`))
+	req.Header.Set(chimiddleware.RequestIDHeader, requestID)
+	rec := httptest.NewRecorder()
+
+	r.ServeHTTP(failingWriter{rec}, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("送信済みのステータスコードが不正です: 期待値=%d, 実際=%d", http.StatusOK, rec.Code)
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, requestID) || !strings.Contains(logged, "connection reset by peer") {
+		t.Errorf("ログにリクエスト ID か詳細がありません: %q", logged)
+	}
+	if strings.Contains(logged, "status=500") {
+		t.Errorf("送信していないステータスコードがログに記録されています: %q", logged)
 	}
 }
 

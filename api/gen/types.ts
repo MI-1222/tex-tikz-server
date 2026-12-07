@@ -258,6 +258,15 @@ export interface operations {
                     "application/json": components["schemas"]["CompileErrorResponse"];
                 };
             };
+            /** @description 内部サーバーエラー */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description コンパイル処理の実行タイムアウト */
             504: {
                 headers: {

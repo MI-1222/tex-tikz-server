@@ -46,7 +46,7 @@ func main() {
 
 	// 4. ハンドラーおよび StrictHandler の生成
 	h := handler.NewHandler(engine, lruCache, cfg.ExecTimeout())
-	strictHandler := gen.NewStrictHandler(h, nil)
+	strictHandler := handler.NewServerInterface(h)
 
 	// 5. HTTP ルーターの構築
 	r := chi.NewRouter()
