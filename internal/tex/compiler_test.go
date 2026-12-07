@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,26 +26,73 @@ func TestNewCompiler(t *testing.T) {
 
 // TestBuildArgs はコマンド引数の構築をテストする。
 func TestBuildArgs(t *testing.T) {
-	dviArgs := BuildDVIArgs()
-	expectedDVI := []string{"-interaction=nonstopmode", "-no-shell-escape", "-file-line-error", "main.tex"}
-	if len(dviArgs) != len(expectedDVI) {
-		t.Fatalf("BuildDVIArgs の引数の数が一致しない: got %d, want %d", len(dviArgs), len(expectedDVI))
-	}
-	for i, arg := range expectedDVI {
-		if dviArgs[i] != arg {
-			t.Errorf("BuildDVIArgs[%d] が異なる: got %s, want %s", i, dviArgs[i], arg)
-		}
+	svgArgs := func(mapFileName string) []string {
+		return []string{"--no-fonts", "--fontmap=" + mapFileName, "--clipjoin", "--precision=2", "--stdout", "main.dvi"}
 	}
 
-	svgArgs := BuildSVGArgs("custom.map")
-	expectedSVG := []string{"--no-fonts", "--fontmap=custom.map", "--clipjoin", "--precision=2", "--stdout", "main.dvi"}
-	if len(svgArgs) != len(expectedSVG) {
-		t.Fatalf("BuildSVGArgs の引数の数が一致しない: got %d, want %d", len(svgArgs), len(expectedSVG))
+	testCases := []struct {
+		name string
+		got  []string
+		want []string
+	}{
+		{
+			name: "uplatex",
+			got:  BuildDVIArgs(),
+			want: []string{"-interaction=nonstopmode", "-no-shell-escape", "-file-line-error", "main.tex"},
+		},
+		{name: "dvisvgm (マップ名の指定あり)", got: BuildSVGArgs("custom.map"), want: svgArgs("custom.map")},
+		{name: "dvisvgm (マップ名の指定なし)", got: BuildSVGArgs(""), want: svgArgs("fontmap.map")},
 	}
-	for i, arg := range expectedSVG {
-		if svgArgs[i] != arg {
-			t.Errorf("BuildSVGArgs[%d] が異なる: got %s, want %s", i, svgArgs[i], arg)
-		}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if !slices.Equal(tc.got, tc.want) {
+				t.Errorf("引数が一致しません: got %q, want %q", tc.got, tc.want)
+			}
+		})
+	}
+}
+
+// TestCompiler_CommandArgs は、コマンドに渡る引数が BuildDVIArgs と BuildSVGArgs に一致することをテストする。
+func TestCompiler_CommandArgs(t *testing.T) {
+	ws, err := NewWorkspace()
+	if err != nil {
+		t.Fatalf("NewWorkspace() エラー: %v", err)
+	}
+	defer func() {
+		_ = ws.Cleanup()
+	}()
+
+	// 受け取った引数を 1 行に 1 つずつ出力するコマンドに置き換える。
+	printArgs := writeScript(t, `printf '%s\n' "$@"`+"\n")
+	c := &Compiler{UplatexCmd: printArgs, DvisvgmCmd: printArgs}
+	ctx := context.Background()
+
+	dviOutput, err := c.CompileDVI(ctx, ws)
+	if err != nil {
+		t.Fatalf("CompileDVI() エラー: %v", err)
+	}
+	svgOutput, err := c.ConvertSVG(ctx, ws)
+	if err != nil {
+		t.Fatalf("ConvertSVG() エラー: %v", err)
+	}
+
+	testCases := []struct {
+		name   string
+		output string
+		want   []string
+	}{
+		{name: "CompileDVI", output: string(dviOutput), want: BuildDVIArgs()},
+		{name: "ConvertSVG", output: svgOutput, want: BuildSVGArgs("")},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := strings.Split(strings.TrimSuffix(tc.output, "\n"), "\n")
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("コマンドに渡った引数が一致しません: got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

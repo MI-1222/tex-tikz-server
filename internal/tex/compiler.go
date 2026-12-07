@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
-	"path/filepath"
 )
 
 // Compiler は uplatex および dvisvgm 外部コマンドを実行して
@@ -51,14 +50,7 @@ func (c *Compiler) CompileDVI(ctx context.Context, ws *Workspace) ([]byte, error
 		cmdName = "uplatex"
 	}
 
-	args := []string{
-		"-interaction=nonstopmode",
-		"-no-shell-escape",
-		"-file-line-error",
-		"main.tex",
-	}
-
-	cmd := exec.CommandContext(ctx, cmdName, args...)
+	cmd := exec.CommandContext(ctx, cmdName, BuildDVIArgs()...)
 	cmd.Dir = ws.Dir
 
 	var outputBuf tailBuffer
@@ -89,16 +81,7 @@ func (c *Compiler) ConvertSVG(ctx context.Context, ws *Workspace) (string, error
 		cmdName = "dvisvgm"
 	}
 
-	args := []string{
-		"--no-fonts",
-		"--fontmap=fontmap.map",
-		"--clipjoin",
-		"--precision=2",
-		"--stdout",
-		"main.dvi",
-	}
-
-	cmd := exec.CommandContext(ctx, cmdName, args...)
+	cmd := exec.CommandContext(ctx, cmdName, BuildSVGArgs("")...)
 	cmd.Dir = ws.Dir
 
 	var stdoutBuf bytes.Buffer
@@ -118,7 +101,8 @@ func (c *Compiler) ConvertSVG(ctx context.Context, ws *Workspace) (string, error
 	return svgData, nil
 }
 
-// BuildDVIArgs は uplatex 実行用引数スライスを返却するヘルパー関数。
+// BuildDVIArgs は CompileDVI が uplatex に渡す引数を返す。
+// 利用者の入力から外部コマンドを実行させないため、-no-shell-escape を必ず含める。
 func BuildDVIArgs() []string {
 	return []string{
 		"-interaction=nonstopmode",
@@ -128,14 +112,15 @@ func BuildDVIArgs() []string {
 	}
 }
 
-// BuildSVGArgs は dvisvgm 実行用引数スライスを返却するヘルパー関数。
+// BuildSVGArgs は ConvertSVG が dvisvgm に渡す引数を返す。
+// mapFileName が空の場合は、ワークスペースに置く fontmap.map を指定する。
 func BuildSVGArgs(mapFileName string) []string {
 	if mapFileName == "" {
 		mapFileName = "fontmap.map"
 	}
 	return []string{
 		"--no-fonts",
-		filepath.Join("--fontmap=" + mapFileName),
+		"--fontmap=" + mapFileName,
 		"--clipjoin",
 		"--precision=2",
 		"--stdout",
