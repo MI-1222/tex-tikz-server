@@ -201,6 +201,32 @@ func TestRenderTikz_ValidationErrors(t *testing.T) {
 	}
 }
 
+// TestRenderTikz_NilBody は Body が nil の直接呼び出しが、
+// エンジンを呼ばずに 400 (INVALID_REQUEST) になることを検証する。
+// HTTP 経由では Body が nil にならないため、ハンドラーを直接呼び出す。
+func TestRenderTikz_NilBody(t *testing.T) {
+	engine := &mockTeXEngine{
+		renderFunc: func(ctx context.Context, opts tex.RenderOptions) (*tex.RenderOutput, error) {
+			t.Error("Body が nil なのに TeX エンジンが呼ばれました。")
+			return nil, errors.New("呼ばれない想定")
+		},
+	}
+	h := handler.NewHandler(engine, cache.New(10), 5*time.Second)
+
+	resp, err := h.RenderTikz(context.Background(), gen.RenderTikzRequestObject{})
+	if err != nil {
+		t.Fatalf("エラーが返されました: %v", err)
+	}
+
+	badRequest, ok := resp.(gen.RenderTikz400JSONResponse)
+	if !ok {
+		t.Fatalf("400 応答ではありません: %T", resp)
+	}
+	if badRequest.Status != "error" || badRequest.ErrorCode != "INVALID_REQUEST" {
+		t.Errorf("400 応答の内容が不正です: %+v", badRequest)
+	}
+}
+
 // TestRenderTikz_Format は format が省略か svg の場合だけレンダリングし、
 // それ以外の値はエンジンを呼ばずに 400 (INVALID_REQUEST) にすることを検証する。
 // null は省略と同じに扱い、同じ code がキャッシュ済みでも不正な値は 400 とする。

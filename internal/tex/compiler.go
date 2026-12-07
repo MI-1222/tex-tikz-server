@@ -26,15 +26,6 @@ func NewCompiler() *Compiler {
 	}
 }
 
-// CompileResult はコンパイルコマンドの実行結果。
-type CompileResult struct {
-	// Output はコマンドの標準出力・標準エラー出力。
-	Output []byte
-
-	// Err は実行時に発生したエラー。
-	Err error
-}
-
 // CompileDVI はワークスペース内の main.tex に対し uplatex を実行して main.dvi を生成する。
 // 安全のため -no-shell-escape を強制し、非対話モード (-interaction=nonstopmode) で実行する。
 //
