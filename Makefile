@@ -1,4 +1,4 @@
-.PHONY: all gen gen-ts build test test-integration test-e2e test-e2e-docker clean run vet docker-build docker-buildx docker-size docker-run docker-stop test-container help
+.PHONY: all gen gen-ts build test test-integration test-e2e test-e2e-docker bench clean run vet docker-build docker-buildx docker-size docker-run docker-stop test-container help
 
 # デフォルトターゲット。
 all: gen gen-ts build
@@ -19,26 +19,27 @@ build:
 
 # 単体テスト実行。
 test:
-	go test -v -race -cover ./...
+	go test -v -race -cover ./internal/...
 
-# 結合テスト実行（integration タグ付きテスト）。
+# test/ 配下のテスト実行 (描画の確認には TeX か SERVER_URL が必要)。
+# TeX の有無や接続先の中身の変化はテストキャッシュの判定に含まれないため、-count=1 を付ける。
 test-integration:
-	go test -v -race -tags=integration ./...
+	go test -v -race -count=1 ./test/...
 
 # E2E シナリオテスト実行。
 test-e2e:
-	go test -v -race ./test/e2e/...
+	go test -v -race -count=1 ./test/e2e/...
 
 # Docker コンテナに対する E2E シナリオテスト実行。
 test-e2e-docker: docker-run
 	@echo "コンテナに対する E2E テストを実行します..."
 	@sleep 2
-	SERVER_URL=http://localhost:$(PORT) API_KEY=$(API_KEY) go test -v ./test/e2e/...
+	SERVER_URL=http://localhost:$(PORT) API_KEY=$(API_KEY) go test -v -count=1 ./test/e2e/...
 	@$(MAKE) docker-stop
 
-# ベンチマーク・負荷テスト実行。
+# ベンチマーク実行。
 bench:
-	go test -bench=. -benchmem ./test/benchmark/...
+	go test -run '^$$' -bench=. -benchmem ./test/benchmark/...
 
 # 静的解析・整合性チェック。
 vet:
@@ -91,7 +92,7 @@ test-container: docker-run
 		-H "X-API-Key: $(API_KEY)" \
 		-d '{"code":"\\begin{tikzpicture}\n\\draw (0,0) circle (1cm);\n\\node at (0,0) {コンテナテスト};\n\\end{tikzpicture}"}' | grep '"status":"success"' && echo " [PASS] TikZ レンダリング成功"
 	@$(MAKE) docker-stop
-	@echo "=== Phase 5 コンテナテスト完了: 全テスト正常終了 ==="
+	@echo "=== コンテナテスト完了: 全テスト正常終了 ==="
 
 # 一時ファイルやビルド成果物のクリーンアップ。
 clean:
@@ -104,10 +105,10 @@ help:
 	@echo "\tmake gen-ts           - OpenAPI スキーマから TypeScript 型定義を自動生成"
 	@echo "\tmake build            - サーバーバイナリ (bin/server) をビルド"
 	@echo "\tmake test             - 単体テストを実行"
-	@echo "\tmake test-integration - 結合テストを実行"
+	@echo "\tmake test-integration - test/ 配下のテストを実行"
 	@echo "\tmake test-e2e         - E2E シナリオテストを実行"
 	@echo "\tmake test-e2e-docker  - Docker コンテナに対して E2E テストを実行"
-	@echo "\tmake bench            - ベンチマーク・負荷テストを実行"
+	@echo "\tmake bench            - ベンチマークを実行"
 	@echo "\tmake vet              - go vet による静的解析を実行"
 	@echo "\tmake run              - ローカルでサーバーを起動"
 	@echo "\tmake docker-build     - Docker イメージをビルドしてサイズを表示"
