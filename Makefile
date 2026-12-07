@@ -1,4 +1,4 @@
-.PHONY: all gen gen-ts build test test-integration test-e2e test-e2e-docker clean run vet docker-build docker-buildx docker-size docker-run docker-stop test-container help
+.PHONY: all gen gen-ts build test test-integration test-e2e test-e2e-docker bench clean run vet docker-build docker-buildx docker-size docker-run docker-stop test-container help
 
 # デフォルトターゲット。
 all: gen gen-ts build
@@ -91,7 +91,7 @@ test-container: docker-run
 		-H "X-API-Key: $(API_KEY)" \
 		-d '{"code":"\\begin{tikzpicture}\n\\draw (0,0) circle (1cm);\n\\node at (0,0) {コンテナテスト};\n\\end{tikzpicture}"}' | grep '"status":"success"' && echo " [PASS] TikZ レンダリング成功"
 	@$(MAKE) docker-stop
-	@echo "=== Phase 5 コンテナテスト完了: 全テスト正常終了 ==="
+	@echo "=== コンテナテスト完了: 全テスト正常終了 ==="
 
 # 一時ファイルやビルド成果物のクリーンアップ。
 clean:
