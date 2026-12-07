@@ -112,6 +112,26 @@ func TestTailBuffer(t *testing.T) {
 			want:  "!" + strings.Repeat("あ", 666) + "\n..." + filler(limit),
 		},
 		{
+			name:  "行の途中の!は読み飛ばし、次のエラー行を残す",
+			input: "abc ! not an error\n" + "あ! not an error\n" + errorLine + filler(limit),
+			want:  errorLine + "..." + filler(limit),
+		},
+		{
+			name:  "行の途中の!だけならエラー行なし",
+			input: "abc ! not an error\n" + filler(limit),
+			want:  "..." + filler(limit),
+		},
+		{
+			name:  "文字の断片だけの行の次のエラー行",
+			input: "\xe3\n" + errorLine + filler(limit),
+			want:  errorLine + "..." + filler(limit),
+		},
+		{
+			name:  "不正なUTF-8で始まる行の次のエラー行",
+			input: "\xff! not an error\n" + errorLine + filler(limit),
+			want:  errorLine + "..." + filler(limit),
+		},
+		{
 			name:  "空白で始まるエラー行",
 			input: " \t" + errorLine + filler(limit),
 			want:  errorLine + "..." + filler(limit),
@@ -177,5 +197,62 @@ func TestParseLog_TruncatedLongLine(t *testing.T) {
 	}
 	if len(res.Tail) > MaxLogTailChars {
 		t.Errorf("Tail の長さが上限を超えています: len=%d", len(res.Tail))
+	}
+}
+
+// TestTailBuffer_SkipNonErrorLine はエラー行でないと分かった行を、
+// 空白でない 1 文字目の後は取り込まないことをテストする。
+func TestTailBuffer_SkipNonErrorLine(t *testing.T) {
+	testCases := []struct {
+		name   string
+		writes []string
+		want   string
+	}{
+		{name: "エラー行でない行", writes: []string{"abc def"}, want: "a"},
+		{name: "多バイト文字で始まる行", writes: []string{"  あいう"}, want: "あ"},
+		{name: "書き込みをまたぐ行", writes: []string{"ab", "cd"}, want: "a"},
+		{name: "前の行の後の行", writes: []string{"abc\ndef"}, want: "d"},
+		{name: "エラー行は取り込む", writes: []string{"! ab", "cd"}, want: "! abcd"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf tailBuffer
+			for _, w := range tc.writes {
+				_, _ = buf.Write([]byte(w))
+			}
+			if got := string(buf.line); got != tc.want {
+				t.Errorf("取り込んだ行が異なります: got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// BenchmarkTailBuffer_NoErrorLine はエラー行の無いログを取り込む速さを、行の長さごとに測る。
+// 最初のエラー行が見つかるまで走査が続くため、エラー行の無いログを使う。
+// 読み飛ばしは行が長いほど効くので、短い行でも測る。
+func BenchmarkTailBuffer_NoErrorLine(b *testing.B) {
+	testCases := []struct {
+		name string
+		line string
+	}{
+		{name: "長い行", line: strings.Repeat("x", 79) + "\n"},
+		{name: "短い行", line: "a\n"},
+	}
+
+	// 外部コマンドの出力とファイルの読み込みは、最大 32 KiB ずつ書き込まれる。
+	const chunkSize, chunks = 32 << 10, 256
+
+	for _, tc := range testCases {
+		b.Run(tc.name, func(b *testing.B) {
+			chunk := []byte(strings.Repeat(tc.line, chunkSize/len(tc.line)+1))[:chunkSize]
+			b.SetBytes(chunkSize * chunks)
+			for b.Loop() {
+				var buf tailBuffer
+				for range chunks {
+					_, _ = buf.Write(chunk)
+				}
+			}
+		})
 	}
 }

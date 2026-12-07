@@ -1,6 +1,7 @@
 package tex
 
 import (
+	"bytes"
 	"unicode"
 	"unicode/utf8"
 )
@@ -25,6 +26,7 @@ type tailBuffer struct {
 	total int64
 
 	// line は走査中の行を、先頭の空白を除いて [MaxLogTailChars] バイトまで保持する。
+	// エラー行でないと分かった行は、先頭の 1 文字だけになる。
 	line []byte
 
 	// lineStart は走査中の行が始まる位置 (総バイト数の中の位置)。
@@ -74,6 +76,16 @@ func (b *tailBuffer) Bytes() []byte {
 // scanFirstError は p を行ごとに走査し、最初のエラー行を控える。
 func (b *tailBuffer) scanFirstError(p []byte) {
 	for i := 0; i < len(p) && len(b.firstError) == 0; i++ {
+		// 空白でない 1 文字目が ! でない行はエラー行にならないため、改行まで読み飛ばす。
+		// 次が改行の場合は、短い行が続くログで遅くならないように探索を省く。
+		if p[i] != '\n' && len(b.line) > 0 && b.line[0] != '!' && utf8.FullRune(b.line) {
+			next := bytes.IndexByte(p[i:], '\n')
+			if next < 0 {
+				return
+			}
+			i += next
+		}
+
 		switch c := p[i]; {
 		case c == '\n':
 			if isErrorLine(b.line) {
