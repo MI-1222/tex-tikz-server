@@ -199,6 +199,83 @@ func TestRenderTikz_ValidationErrors(t *testing.T) {
 	}
 }
 
+// TestRenderTikz_Format は format が省略か svg の場合だけレンダリングし、
+// それ以外の値はエンジンを呼ばずに 400 (INVALID_REQUEST) にすることを検証する。
+// null は省略と同じに扱い、同じ code がキャッシュ済みでも不正な値は 400 とする。
+func TestRenderTikz_Format(t *testing.T) {
+	testCases := []struct {
+		name       string
+		body       string
+		primed     bool // 事前に同じ code を描画してキャッシュに入れるか。
+		wantStatus int
+	}{
+		{name: "省略", body: `{"code":"x"}`, wantStatus: http.StatusOK},
+		{name: "svg", body: `{"code":"x","format":"svg"}`, wantStatus: http.StatusOK},
+		{name: "null", body: `{"code":"x","format":null}`, wantStatus: http.StatusOK},
+		{name: "空文字", body: `{"code":"x","format":""}`, wantStatus: http.StatusBadRequest},
+		{name: "png", body: `{"code":"x","format":"png"}`, wantStatus: http.StatusBadRequest},
+		{name: "大文字の SVG", body: `{"code":"x","format":"SVG"}`, wantStatus: http.StatusBadRequest},
+		{name: "タグの文字列", body: `{"code":"x","format":"<script>"}`, wantStatus: http.StatusBadRequest},
+		{name: "キャッシュ済みの code に png", body: `{"code":"x","format":"png"}`, primed: true, wantStatus: http.StatusBadRequest},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			engine := &mockTeXEngine{
+				renderFunc: func(ctx context.Context, opts tex.RenderOptions) (*tex.RenderOutput, error) {
+					called = true
+					return &tex.RenderOutput{SVG: "<svg>x</svg>"}, nil
+				},
+			}
+			r := setupTestServer(engine, cache.New(10))
+
+			if tc.primed {
+				primeReq := httptest.NewRequest(http.MethodPost, "/api/v1/render/tikz", strings.NewReader(`{"code":"x"}`))
+				primeReq.Header.Set("Content-Type", "application/json")
+				primeRec := httptest.NewRecorder()
+				r.ServeHTTP(primeRec, primeReq)
+				if primeRec.Code != http.StatusOK || !called {
+					t.Fatalf("事前の描画に失敗しました: %d, body=%s", primeRec.Code, primeRec.Body.String())
+				}
+				called = false
+			}
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/render/tikz", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+
+			r.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("ステータスコードが不正です: 期待値=%d, 実際=%d, body=%s", tc.wantStatus, rec.Code, rec.Body.String())
+			}
+			if wantCalled := tc.wantStatus == http.StatusOK; called != wantCalled {
+				t.Errorf("エンジンの呼び出しの有無が不正です: 期待値=%t, 実際=%t", wantCalled, called)
+			}
+
+			if tc.wantStatus == http.StatusOK {
+				var resp gen.RenderTikzResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+					t.Fatalf("JSON パースに失敗しました: %v", err)
+				}
+				if resp.Format != "svg" {
+					t.Errorf("応答の format が不正です: %q", resp.Format)
+				}
+				return
+			}
+
+			var resp gen.ErrorResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("JSON パースに失敗しました: %v, body=%s", err, rec.Body.String())
+			}
+			if resp.Status != "error" || resp.ErrorCode != "INVALID_REQUEST" || resp.Message != "format フィールドは svg のみ指定できます。" {
+				t.Errorf("エラー応答の内容が不正です: %+v", resp)
+			}
+		})
+	}
+}
+
 // TestRenderTikz_CompileError は TeX コンパイルエラー時の 422 応答を検証する。
 func TestRenderTikz_CompileError(t *testing.T) {
 	c := cache.New(10)

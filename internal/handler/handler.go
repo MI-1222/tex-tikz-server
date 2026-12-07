@@ -85,11 +85,18 @@ func (h *Handler) RenderTikz(ctx context.Context, request gen.RenderTikzRequestO
 		}, nil
 	}
 
-	// 2. パラメータの抽出とデフォルト値の適用
-	format := "svg"
-	if request.Body.Format != nil && string(*request.Body.Format) != "" {
-		format = string(*request.Body.Format)
+	// 省略は許すが、指定した値はスキーマの enum に限る (空文字も不可)。
+	if request.Body.Format != nil && !request.Body.Format.Valid() {
+		return gen.RenderTikz400JSONResponse{
+			Status:    "error",
+			ErrorCode: "INVALID_REQUEST",
+			Message:   "format フィールドは svg のみ指定できます。",
+		}, nil
 	}
+
+	// 2. パラメータの抽出とデフォルト値の適用
+	// 出力形式は svg だけのため、指定の有無によらず固定する。
+	format := string(gen.Svg)
 
 	preamble := ""
 	if request.Body.Preamble != nil {
