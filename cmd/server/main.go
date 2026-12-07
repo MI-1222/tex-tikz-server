@@ -71,7 +71,7 @@ func main() {
 		Addr:         cfg.Addr(),
 		Handler:      r,
 		ReadTimeout:  30 * time.Second,
-		WriteTimeout: 30 * time.Second,
+		WriteTimeout: handler.ServerWriteTimeout,
 		IdleTimeout:  120 * time.Second,
 	}
 

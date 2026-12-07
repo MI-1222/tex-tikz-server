@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -196,6 +198,282 @@ func TestRenderTikz_ValidationErrors(t *testing.T) {
 				t.Errorf("ステータスコードが 400 ではありません: code=%d, body=%s", rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+// TestRenderTikz_Format は format が省略か svg の場合だけレンダリングし、
+// それ以外の値はエンジンを呼ばずに 400 (INVALID_REQUEST) にすることを検証する。
+// null は省略と同じに扱い、同じ code がキャッシュ済みでも不正な値は 400 とする。
+func TestRenderTikz_Format(t *testing.T) {
+	testCases := []struct {
+		name       string
+		body       string
+		primed     bool // 事前に同じ code を描画してキャッシュに入れるか。
+		wantStatus int
+	}{
+		{name: "省略", body: `{"code":"x"}`, wantStatus: http.StatusOK},
+		{name: "svg", body: `{"code":"x","format":"svg"}`, wantStatus: http.StatusOK},
+		{name: "null", body: `{"code":"x","format":null}`, wantStatus: http.StatusOK},
+		{name: "空文字", body: `{"code":"x","format":""}`, wantStatus: http.StatusBadRequest},
+		{name: "png", body: `{"code":"x","format":"png"}`, wantStatus: http.StatusBadRequest},
+		{name: "大文字の SVG", body: `{"code":"x","format":"SVG"}`, wantStatus: http.StatusBadRequest},
+		{name: "タグの文字列", body: `{"code":"x","format":"<script>"}`, wantStatus: http.StatusBadRequest},
+		{name: "キャッシュ済みの code に png", body: `{"code":"x","format":"png"}`, primed: true, wantStatus: http.StatusBadRequest},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			engine := &mockTeXEngine{
+				renderFunc: func(ctx context.Context, opts tex.RenderOptions) (*tex.RenderOutput, error) {
+					called = true
+					return &tex.RenderOutput{SVG: "<svg>x</svg>"}, nil
+				},
+			}
+			r := setupTestServer(engine, cache.New(10))
+
+			if tc.primed {
+				primeReq := httptest.NewRequest(http.MethodPost, "/api/v1/render/tikz", strings.NewReader(`{"code":"x"}`))
+				primeReq.Header.Set("Content-Type", "application/json")
+				primeRec := httptest.NewRecorder()
+				r.ServeHTTP(primeRec, primeReq)
+				if primeRec.Code != http.StatusOK || !called {
+					t.Fatalf("事前の描画に失敗しました: %d, body=%s", primeRec.Code, primeRec.Body.String())
+				}
+				called = false
+			}
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/render/tikz", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+
+			r.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("ステータスコードが不正です: 期待値=%d, 実際=%d, body=%s", tc.wantStatus, rec.Code, rec.Body.String())
+			}
+			if wantCalled := tc.wantStatus == http.StatusOK; called != wantCalled {
+				t.Errorf("エンジンの呼び出しの有無が不正です: 期待値=%t, 実際=%t", wantCalled, called)
+			}
+
+			if tc.wantStatus == http.StatusOK {
+				var resp gen.RenderTikzResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+					t.Fatalf("JSON パースに失敗しました: %v", err)
+				}
+				if resp.Format != "svg" {
+					t.Errorf("応答の format が不正です: %q", resp.Format)
+				}
+				return
+			}
+
+			var resp gen.ErrorResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("JSON パースに失敗しました: %v, body=%s", err, rec.Body.String())
+			}
+			if resp.Status != "error" || resp.ErrorCode != "INVALID_REQUEST" || resp.Message != "format フィールドは svg のみ指定できます。" {
+				t.Errorf("エラー応答の内容が不正です: %+v", resp)
+			}
+		})
+	}
+}
+
+// TestRenderTikz_TimeoutMs は timeout_ms の範囲の検査と、エンジンに渡す期限を検証する。
+func TestRenderTikz_TimeoutMs(t *testing.T) {
+	const invalidMessage = "timeout_ms フィールドは 1000 以上 15000 以下で指定してください。"
+
+	testCases := []struct {
+		name        string
+		execTimeout time.Duration // NewHandler に渡す期限の上限。
+		body        string
+		primed      bool // 事前に同じ code を描画してキャッシュに入れるか。
+		wantStatus  int
+		wantTimeout time.Duration // エンジンに渡る期限 (200 の場合のみ)。
+	}{
+		{name: "省略", execTimeout: 10 * time.Second, body: `{"code":"x"}`, wantStatus: http.StatusOK, wantTimeout: 10 * time.Second},
+		{name: "null", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":null}`, wantStatus: http.StatusOK, wantTimeout: 10 * time.Second},
+		{name: "下限", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":1000}`, wantStatus: http.StatusOK, wantTimeout: time.Second},
+		{name: "上限", execTimeout: 15 * time.Second, body: `{"code":"x","timeout_ms":15000}`, wantStatus: http.StatusOK, wantTimeout: 15 * time.Second},
+		{name: "指定がサーバーの上限を超過", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":15000}`, wantStatus: http.StatusOK, wantTimeout: 10 * time.Second},
+		{name: "省略でサーバーの上限が短い", execTimeout: 5 * time.Second, body: `{"code":"x"}`, wantStatus: http.StatusOK, wantTimeout: 5 * time.Second},
+		{name: "省略でサーバーの上限が長い", execTimeout: time.Hour, body: `{"code":"x"}`, wantStatus: http.StatusOK, wantTimeout: 15 * time.Second},
+		{name: "指定ありでサーバーの上限が長い", execTimeout: time.Hour, body: `{"code":"x","timeout_ms":2000}`, wantStatus: http.StatusOK, wantTimeout: 2 * time.Second},
+		{name: "サーバーの上限が未設定", execTimeout: 0, body: `{"code":"x"}`, wantStatus: http.StatusOK, wantTimeout: 10 * time.Second},
+		{name: "負の値", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":-1}`, wantStatus: http.StatusBadRequest},
+		{name: "ゼロ", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":0}`, wantStatus: http.StatusBadRequest},
+		{name: "下限未満", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":999}`, wantStatus: http.StatusBadRequest},
+		{name: "上限超過", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":15001}`, wantStatus: http.StatusBadRequest},
+		{name: "乗算が桁あふれする値", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":9223372036855}`, wantStatus: http.StatusBadRequest},
+		{name: "int64 の最大値", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":9223372036854775807}`, wantStatus: http.StatusBadRequest},
+		// 2^58 + 2000。ミリ秒から time.Duration への乗算が桁あふれして 2 秒になるため、変換後の検査では弾けない。
+		{name: "乗算が範囲内に回り込む値", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":288230376151713744}`, wantStatus: http.StatusBadRequest},
+		{name: "キャッシュ済みの code に範囲外", execTimeout: 10 * time.Second, body: `{"code":"x","timeout_ms":60000}`, primed: true, wantStatus: http.StatusBadRequest},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			var gotTimeout time.Duration
+			engine := &mockTeXEngine{
+				renderFunc: func(ctx context.Context, opts tex.RenderOptions) (*tex.RenderOutput, error) {
+					called = true
+					gotTimeout = opts.Timeout
+					return &tex.RenderOutput{SVG: "<svg>x</svg>"}, nil
+				},
+			}
+			r := chi.NewRouter()
+			h := handler.NewHandler(engine, cache.New(10), tc.execTimeout)
+			gen.HandlerFromMux(handler.NewServerInterface(h), r)
+
+			post := func(body string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/render/tikz", strings.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				r.ServeHTTP(rec, req)
+				return rec
+			}
+
+			if tc.primed {
+				if rec := post(`{"code":"x"}`); rec.Code != http.StatusOK || !called {
+					t.Fatalf("事前の描画に失敗しました: %d, body=%s", rec.Code, rec.Body.String())
+				}
+				called = false
+			}
+
+			rec := post(tc.body)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("ステータスコードが不正です: 期待値=%d, 実際=%d, body=%s", tc.wantStatus, rec.Code, rec.Body.String())
+			}
+			if wantCalled := tc.wantStatus == http.StatusOK; called != wantCalled {
+				t.Errorf("エンジンの呼び出しの有無が不正です: 期待値=%t, 実際=%t", wantCalled, called)
+			}
+
+			if tc.wantStatus == http.StatusOK {
+				if gotTimeout != tc.wantTimeout {
+					t.Errorf("エンジンに渡る期限が不正です: 期待値=%s, 実際=%s", tc.wantTimeout, gotTimeout)
+				}
+				if gotTimeout >= handler.ServerWriteTimeout {
+					t.Errorf("期限が応答の書き出し期限以上です: 期限=%s, 書き出し期限=%s", gotTimeout, handler.ServerWriteTimeout)
+				}
+				return
+			}
+
+			var resp gen.ErrorResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("JSON パースに失敗しました: %v, body=%s", err, rec.Body.String())
+			}
+			if resp.Status != "error" || resp.ErrorCode != "INVALID_REQUEST" || resp.Message != invalidMessage {
+				t.Errorf("エラー応答の内容が不正です: %+v", resp)
+			}
+		})
+	}
+}
+
+// TestRenderTikz_BodyLimit はリクエスト本文が 1 MiB を超えると 413 になり、
+// レンダリングを実行しないことを検証する。
+func TestRenderTikz_BodyLimit(t *testing.T) {
+	const requestID = "test-request-id"
+	const limit = 1 << 20
+	const prefix, suffix = `{"code":"`, `"}`
+
+	// bodyOfSize は全体が size バイトになる、JSON として正しい本文を返す。
+	bodyOfSize := func(size int) string {
+		return prefix + strings.Repeat("a", size-len(prefix)-len(suffix)) + suffix
+	}
+
+	testCases := []struct {
+		name          string
+		body          string
+		unknownLength bool // Content-Length が分からない状態にする。
+		wantStatus    int
+	}{
+		{name: "上限ちょうど", body: bodyOfSize(limit), wantStatus: http.StatusOK},
+		{name: "上限を 1 バイト超過", body: bodyOfSize(limit + 1), wantStatus: http.StatusRequestEntityTooLarge},
+		{name: "長さが不明で超過", body: bodyOfSize(2 * limit), unknownLength: true, wantStatus: http.StatusRequestEntityTooLarge},
+		{name: "JSON の後ろの改行で超過", body: bodyOfSize(limit) + "\n", wantStatus: http.StatusRequestEntityTooLarge},
+		{name: "小さい JSON の後ろの空白で超過", body: bodyOfSize(32) + strings.Repeat(" ", limit), wantStatus: http.StatusRequestEntityTooLarge},
+		{name: "JSON でない内容で超過", body: strings.Repeat("x", 2*limit), wantStatus: http.StatusRequestEntityTooLarge},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logBuf bytes.Buffer
+			originalOutput := log.Writer()
+			log.SetOutput(&logBuf)
+			t.Cleanup(func() { log.SetOutput(originalOutput) })
+
+			called := false
+			engine := &mockTeXEngine{
+				renderFunc: func(ctx context.Context, opts tex.RenderOptions) (*tex.RenderOutput, error) {
+					called = true
+					return &tex.RenderOutput{SVG: "<svg></svg>"}, nil
+				},
+			}
+			r := chimiddleware.RequestID(setupTestServer(engine, cache.New(10)))
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/render/tikz", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(chimiddleware.RequestIDHeader, requestID)
+			if tc.unknownLength {
+				req.ContentLength = -1
+			}
+			rec := httptest.NewRecorder()
+
+			r.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("ステータスコードが不正です: 期待値=%d, 実際=%d", tc.wantStatus, rec.Code)
+			}
+			if wantCalled := tc.wantStatus == http.StatusOK; called != wantCalled {
+				t.Errorf("エンジンの実行の有無が不正です: 期待値=%t, 実際=%t", wantCalled, called)
+			}
+			if tc.wantStatus == http.StatusOK {
+				return
+			}
+
+			if got := rec.Header().Get("Content-Type"); got != "application/json" {
+				t.Errorf("Content-Type が不正です: %q", got)
+			}
+			var resp gen.ErrorResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("JSON パースに失敗しました: %v, body=%s", err, rec.Body.String())
+			}
+			const wantMsg = "リクエストボディが大きすぎます。1 MiB (1048576 バイト) 以内にしてください。"
+			if resp.Status != "error" || resp.ErrorCode != "PAYLOAD_TOO_LARGE" || resp.Message != wantMsg {
+				t.Errorf("エラー応答の内容が不正です: %+v", resp)
+			}
+			if got := logBuf.String(); !strings.Contains(got, requestID) || !strings.Contains(got, "PAYLOAD_TOO_LARGE") {
+				t.Errorf("ログの内容が不正です: %s", got)
+			}
+		})
+	}
+}
+
+// TestRenderTikz_BodyReadError は本文の受信が途中で失敗した場合に、
+// 受信できた部分が JSON として完結していても 400 になり、レンダリングを実行しないことを検証する。
+func TestRenderTikz_BodyReadError(t *testing.T) {
+	called := false
+	engine := &mockTeXEngine{
+		renderFunc: func(ctx context.Context, opts tex.RenderOptions) (*tex.RenderOutput, error) {
+			called = true
+			return &tex.RenderOutput{SVG: "<svg></svg>"}, nil
+		},
+	}
+	r := setupTestServer(engine, cache.New(10))
+
+	body := io.MultiReader(strings.NewReader(`{"code":"x"}`), iotest.ErrReader(io.ErrUnexpectedEOF))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/render/tikz", body)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"error_code":"INVALID_REQUEST"`) {
+		t.Errorf("応答が不正です: status=%d, body=%s", rec.Code, rec.Body.String())
+	}
+	if called {
+		t.Error("本文の受信に失敗した要求でレンダリングを実行しました。")
 	}
 }
 

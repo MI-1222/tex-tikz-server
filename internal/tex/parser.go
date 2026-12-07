@@ -3,6 +3,7 @@ package tex
 
 import (
 	"bufio"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +23,7 @@ type ParseResult struct {
 	// Tail はクライアント返却用のログ末尾抜粋。
 	Tail string
 
-	// ErrorLines は検出された全エラー行のリスト。
+	// ErrorLines は解析した文字列から検出したエラー行のリスト。
 	ErrorLines []string
 }
 
@@ -45,7 +46,7 @@ func ParseLog(logContent string) ParseResult {
 		allLines = append(allLines, line)
 
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "!") {
+		if isErrorLine(trimmed) {
 			errorLines = append(errorLines, trimmed)
 		}
 	}
@@ -79,14 +80,36 @@ func ParseLog(logContent string) ParseResult {
 
 // ExtractLogFromWorkspace はワークスペースの一時ディレクトリから
 // main.log を読み取って解析する。
-// main.log が存在しない場合は fallbackOutput を用いて解析を行う。
+// main.log が存在しないか、空か、読めない場合は fallbackOutput を解析する。
+//
+// 大きな main.log はメモリに全体を載せず、末尾と最初の ! 行だけを解析する。
+// そのため [ParseResult.ErrorLines] は、ログのすべてのエラー行を含むとは限らない。
+// ログにエラー行があれば、少なくとも最初の 1 行は含む。
 func ExtractLogFromWorkspace(ws *Workspace, fallbackOutput []byte) ParseResult {
 	if ws != nil && ws.Dir != "" {
 		logPath := filepath.Join(ws.Dir, "main.log")
-		if data, err := os.ReadFile(logPath); err == nil && len(data) > 0 {
+		if data, err := readLogTail(logPath); err == nil && len(data) > 0 {
 			return ParseLog(string(data))
 		}
 	}
 
 	return ParseLog(string(fallbackOutput))
+}
+
+// readLogTail は path のファイルを走査し、末尾と最初のエラー行を返す。
+func readLogTail(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		// 読み取り専用で開いたため、閉じる際のエラーは結果に影響しない。
+		_ = file.Close()
+	}()
+
+	var buf tailBuffer
+	if _, err := io.Copy(&buf, file); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }

@@ -76,17 +76,19 @@ export interface components {
              * @default svg
              * @enum {string}
              */
-            format: "svg";
+            format?: "svg";
             /**
              * @description 追加の LaTeX パッケージまたは TikZ ライブラリ指定。
              * @example \usetikzlibrary{arrows.meta}
              */
             preamble?: string;
             /**
-             * @description クライアント指定のタイムアウト時間(ミリ秒)。
-             * @default 10000
+             * @description クライアント指定のタイムアウト時間(ミリ秒)。範囲外の値は 400 (INVALID_REQUEST) になる。
+             *     サーバーの上限 (環境変数 EXEC_TIMEOUT_SEC。既定は 10 秒、最大 15 秒) を超える指定は、上限に切り詰める。
+             *     省略した場合は、サーバーの上限を使う。
+             * @example 10000
              */
-            timeout_ms: number;
+            timeout_ms?: number;
         };
         /** @description TikZ レンダリング成功レスポンススキーマ。 */
         RenderTikzResponse: {
@@ -242,6 +244,15 @@ export interface operations {
             };
             /** @description 認証失敗(無効または欠落した API キー) */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description リクエストボディが上限 (1 MiB) を超過 (error_code は PAYLOAD_TOO_LARGE) */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };

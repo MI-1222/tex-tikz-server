@@ -104,6 +104,37 @@ func TestEngine_Render_CompileError(t *testing.T) {
 	}
 }
 
+// TestEngine_Render_EarlyErrorInLargeLog は uplatex と dvisvgm が正常終了しても、
+// 大きな main.log の前半にあるエラー行を検出することをテストする。
+func TestEngine_Render_EarlyErrorInLargeLog(t *testing.T) {
+	uplatex := writeScript(t, `{
+echo '! Early error.'
+yes 'long message line' | head -c 1048576
+echo
+} > main.log
+`)
+	engine, err := NewEngine(EngineConfig{
+		Compiler:       &Compiler{UplatexCmd: uplatex, DvisvgmCmd: "echo"},
+		MaxConcurrency: 1,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine() エラー: %v", err)
+	}
+
+	_, err = engine.Render(context.Background(), RenderOptions{
+		Code:    `\draw (0,0) -- (1,1);`,
+		Timeout: 5 * time.Second,
+	})
+
+	var compileErr *CompileError
+	if !errors.As(err, &compileErr) {
+		t.Fatalf("エラー型が CompileError ではありません: %T (%v)", err, err)
+	}
+	if compileErr.Message != "! Early error." {
+		t.Errorf("要約が異なります: got %q", compileErr.Message)
+	}
+}
+
 // TestEngine_Render_CommandStartFailure はコマンドを起動できない場合に、
 // 入力の誤りを表す CompileError にならないことをテストする。
 func TestEngine_Render_CommandStartFailure(t *testing.T) {

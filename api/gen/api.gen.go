@@ -75,7 +75,9 @@ type RenderTikzRequest struct {
 	// Preamble 追加の LaTeX パッケージまたは TikZ ライブラリ指定。
 	Preamble *string `json:"preamble,omitempty"`
 
-	// TimeoutMs クライアント指定のタイムアウト時間(ミリ秒)。
+	// TimeoutMs クライアント指定のタイムアウト時間(ミリ秒)。範囲外の値は 400 (INVALID_REQUEST) になる。
+	// サーバーの上限 (環境変数 EXEC_TIMEOUT_SEC。既定は 10 秒、最大 15 秒) を超える指定は、上限に切り詰める。
+	// 省略した場合は、サーバーの上限を使う。
 	TimeoutMs *int `json:"timeout_ms,omitempty"`
 }
 
@@ -338,6 +340,20 @@ func (response RenderTikz401JSONResponse) VisitRenderTikzResponse(w http.Respons
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RenderTikz413JSONResponse ErrorResponse
+
+func (response RenderTikz413JSONResponse) VisitRenderTikzResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(413)
 	_, err := buf.WriteTo(w)
 	return err
 }

@@ -38,6 +38,9 @@ type CompileResult struct {
 
 // CompileDVI はワークスペース内の main.tex に対し uplatex を実行して main.dvi を生成する。
 // 安全のため -no-shell-escape を強制し、非対話モード (-interaction=nonstopmode) で実行する。
+//
+// 返すのは標準出力と標準エラーをまとめた内容で、失敗した場合も返す。
+// 大きな出力は末尾だけを保持し、最初の ! 行が末尾に残らない場合はその行を前に置く。
 func (c *Compiler) CompileDVI(ctx context.Context, ws *Workspace) ([]byte, error) {
 	if ws == nil || ws.Dir == "" {
 		return nil, fmt.Errorf("無効なワークスペースが指定されました。")
@@ -58,7 +61,7 @@ func (c *Compiler) CompileDVI(ctx context.Context, ws *Workspace) ([]byte, error
 	cmd := exec.CommandContext(ctx, cmdName, args...)
 	cmd.Dir = ws.Dir
 
-	var outputBuf bytes.Buffer
+	var outputBuf tailBuffer
 	cmd.Stdout = &outputBuf
 	cmd.Stderr = &outputBuf
 
@@ -75,6 +78,7 @@ func (c *Compiler) CompileDVI(ctx context.Context, ws *Workspace) ([]byte, error
 // ConvertSVG はワークスペース内の main.dvi に対し、
 // dvisvgm を実行し、SVG 文字列を生成して返却する。
 // --fontmap=fontmap.map を適用し、--stdout で標準出力から SVG XML を取得する。
+// 失敗した場合のエラーには、標準エラーを含める。大きな場合は末尾だけになる。
 func (c *Compiler) ConvertSVG(ctx context.Context, ws *Workspace) (string, error) {
 	if ws == nil || ws.Dir == "" {
 		return "", fmt.Errorf("無効なワークスペースが指定されました。")
@@ -98,17 +102,17 @@ func (c *Compiler) ConvertSVG(ctx context.Context, ws *Workspace) (string, error
 	cmd.Dir = ws.Dir
 
 	var stdoutBuf bytes.Buffer
-	var stderrBuf bytes.Buffer
+	var stderrBuf tailBuffer
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf
 
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("dvisvgm 実行エラー: %w (stderr: %s)", err, stderrBuf.String())
+		return "", fmt.Errorf("dvisvgm 実行エラー: %w (stderr: %s)", err, stderrBuf.Bytes())
 	}
 
 	svgData := stdoutBuf.String()
 	if svgData == "" {
-		return "", fmt.Errorf("dvisvgm からの出力が空です (stderr: %s)", stderrBuf.String())
+		return "", fmt.Errorf("dvisvgm からの出力が空です (stderr: %s)", stderrBuf.Bytes())
 	}
 
 	return svgData, nil

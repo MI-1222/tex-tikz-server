@@ -8,8 +8,9 @@ gen:
 	go generate ./...
 
 # OpenAPI スキーマからの TypeScript 型定義自動生成 (Obsidian プラグイン / クライアント向け)。
+# default を持つ項目が必須の型にならないよう、--default-non-nullable=false を付ける。
 gen-ts:
-	npx -y openapi-typescript api/openapi.yaml -o api/gen/types.ts
+	npx -y openapi-typescript api/openapi.yaml -o api/gen/types.ts --default-non-nullable=false
 	@echo "TypeScript 型定義を生成しました: api/gen/types.ts"
 
 # Go サーバーバイナリのビルド。
