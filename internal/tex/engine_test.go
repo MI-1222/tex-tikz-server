@@ -3,6 +3,10 @@ package tex
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -96,6 +100,61 @@ func TestEngine_Render_CompileError(t *testing.T) {
 
 	if compileErr.Message == "" {
 		t.Error("CompileError.Message が空です。")
+	}
+}
+
+// TestEngine_Render_CommandStartFailure はコマンドを起動できない場合に、
+// 入力の誤りを表す CompileError にならないことをテストする。
+func TestEngine_Render_CommandStartFailure(t *testing.T) {
+	const missingCmd = "tikz-no-such-command"
+
+	notExecutable := filepath.Join(t.TempDir(), "uplatex")
+	if err := os.WriteFile(notExecutable, []byte("#!/bin/sh\n"), 0o644); err != nil {
+		t.Fatalf("実行権限の無いファイルの作成に失敗しました: %v", err)
+	}
+
+	testCases := []struct {
+		name     string
+		compiler Compiler
+		wantErr  error
+	}{
+		{
+			name:     "uplatexが見つからない",
+			compiler: Compiler{UplatexCmd: missingCmd, DvisvgmCmd: "echo"},
+			wantErr:  exec.ErrNotFound,
+		},
+		{
+			name:     "uplatexに実行権限が無い",
+			compiler: Compiler{UplatexCmd: notExecutable, DvisvgmCmd: "echo"},
+			wantErr:  fs.ErrPermission,
+		},
+		{
+			name:     "dvisvgmが見つからない",
+			compiler: Compiler{UplatexCmd: "echo", DvisvgmCmd: missingCmd},
+			wantErr:  exec.ErrNotFound,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			engine, err := NewEngine(EngineConfig{Compiler: &tc.compiler, MaxConcurrency: 1})
+			if err != nil {
+				t.Fatalf("NewEngine() エラー: %v", err)
+			}
+
+			_, err = engine.Render(context.Background(), RenderOptions{
+				Code:    `\draw (0,0) -- (1,1);`,
+				Timeout: 5 * time.Second,
+			})
+
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("起動の失敗の原因が保持されていません: %v", err)
+			}
+			var compileErr *CompileError
+			if errors.As(err, &compileErr) {
+				t.Errorf("起動の失敗が CompileError になっています: %v", compileErr)
+			}
+		})
 	}
 }
 

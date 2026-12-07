@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os/exec"
 	"runtime"
 	"time"
 )
 
 // CompileError は TeX コンパイル失敗時のエラー情報を保持するカスタムエラー型。
+// コマンドを起動できない場合には使わない。
 type CompileError struct {
 	// Message はエラーの要約メッセージ。
 	Message string
@@ -114,6 +116,11 @@ type RenderOutput struct {
 // 8. ログ解析
 // 9. 一時ワークスペースの削除
 // 10. SVG の返却
+//
+// uplatex が異常終了した場合と、
+// dvisvgm の成功後にログからエラー行を検出した場合は *CompileError を返す。
+// 期限切れと取り消しは context のエラー、
+// コマンドを起動できないなどその他の失敗は *CompileError 以外のエラーになる。
 func (e *Engine) Render(ctx context.Context, opts RenderOptions) (*RenderOutput, error) {
 	if opts.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -166,6 +173,12 @@ func (e *Engine) Render(ctx context.Context, opts RenderOptions) (*RenderOutput,
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+
+		// 終了状態が得られないエラーは、起動の失敗など実行環境の不備である。
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			return nil, fmt.Errorf("TeX コンパイルの実行に失敗しました: %w", err)
 		}
 
 		logRes := ExtractLogFromWorkspace(ws, dviOutput)

@@ -360,6 +360,46 @@ func TestErrorResponses(t *testing.T) {
 	}
 }
 
+// TestRenderTikz_CommandStartFailure は実際の tex.Engine が uplatex を起動できない場合に、
+// 500 (INTERNAL_ERROR) になることを検証する。
+func TestRenderTikz_CommandStartFailure(t *testing.T) {
+	engine, err := tex.NewEngine(tex.EngineConfig{
+		Compiler: &tex.Compiler{UplatexCmd: "tikz-no-such-command"},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine() エラー: %v", err)
+	}
+	r := setupTestServer(engine, cache.New(10))
+
+	var logBuf bytes.Buffer
+	originalOutput := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(originalOutput) })
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/render/tikz", strings.NewReader(`{"code":"x"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("ステータスコードが不正です: 期待値=%d, 実際=%d, body=%s", http.StatusInternalServerError, rec.Code, rec.Body.String())
+	}
+	var resp gen.ErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("JSON パースに失敗しました: %v, body=%s", err, rec.Body.String())
+	}
+	if resp.ErrorCode != "INTERNAL_ERROR" {
+		t.Errorf("エラーコードが不正です: %+v", resp)
+	}
+	if strings.Contains(rec.Body.String(), "tikz-no-such-command") {
+		t.Errorf("応答に内部の詳細が含まれています: %s", rec.Body.String())
+	}
+	if !strings.Contains(logBuf.String(), "tikz-no-such-command") {
+		t.Errorf("ログに起動の失敗の原因がありません: %q", logBuf.String())
+	}
+}
+
 // failingWriter は本文の書き込みに必ず失敗する http.ResponseWriter。
 type failingWriter struct {
 	*httptest.ResponseRecorder
