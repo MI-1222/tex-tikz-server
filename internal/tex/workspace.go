@@ -33,9 +33,17 @@ func (w *Workspace) WriteFile(filename string, data []byte) error {
 
 // PrepareFontmap は指定されたフォントディレクトリからフォントマップおよびフォントファイルを
 // 一時作業ディレクトリ内にシンボリックリンク（失敗時はコピー）で配置する。
+//
+// fontDir が相対パスの場合は、プロセスの作業ディレクトリを基準に、OS と同じ順序で解決する。
+// 空文字列の場合は何も配置しない。
 func (w *Workspace) PrepareFontmap(fontDir string) error {
 	if fontDir == "" {
 		return nil
+	}
+
+	fontDir, err := resolveFontDir(fontDir)
+	if err != nil {
+		return err
 	}
 
 	mapSrc := filepath.Join(fontDir, "fontmap.map")
@@ -67,6 +75,28 @@ func (w *Workspace) PrepareFontmap(fontDir string) error {
 	}
 
 	return nil
+}
+
+// resolveFontDir は相対パスのフォントディレクトリを絶対パスにする。絶対パスはそのまま返す。
+//
+// 相対パスのままリンクを作ると、リンクのあるディレクトリを基準に解決されてしまう。
+// filepath.Abs と filepath.Join は .. を文字列として畳むため、シンボリックリンクを経由すると、
+// 別のディレクトリを指す。そこで、連結した結果をそのまま filepath.EvalSymlinks で解決する。
+// 相対パスのディレクトリが存在しない場合はエラーを返す。
+func resolveFontDir(fontDir string) (string, error) {
+	if filepath.IsAbs(fontDir) {
+		return fontDir, nil
+	}
+
+	workDir, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("作業ディレクトリの取得に失敗した: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(workDir + string(filepath.Separator) + fontDir)
+	if err != nil {
+		return "", fmt.Errorf("フォントディレクトリ %s の解決に失敗した: %w", fontDir, err)
+	}
+	return resolved, nil
 }
 
 // Cleanup は一時作業ディレクトリとその配下の全ファイルを削除する。
