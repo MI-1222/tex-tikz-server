@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os/exec"
 	"runtime"
 	"time"
 )
 
 // CompileError は TeX コンパイル失敗時のエラー情報を保持するカスタムエラー型。
+// コマンドを起動できない場合には使わない。
 type CompileError struct {
 	// Message はエラーの要約メッセージ。
 	Message string
@@ -114,6 +116,14 @@ type RenderOutput struct {
 // 8. ログ解析
 // 9. 一時ワークスペースの削除
 // 10. SVG の返却
+//
+// uplatex が異常終了した場合と、
+// dvisvgm の成功後にログからエラー行を検出した場合は *CompileError を返す。
+// 期限切れと取り消しは、中断した段階 (実行枠の待機、uplatex、dvisvgm) を添えて
+// context のエラーを包んだエラー、
+// コマンドを起動できないなどその他の失敗は *CompileError 以外のエラーになる。
+// 期限は実行枠の待機と実行の合計にかかるため、
+// uplatex と dvisvgm の中断のエラーには、実行枠を待った時間も含む。
 func (e *Engine) Render(ctx context.Context, opts RenderOptions) (*RenderOutput, error) {
 	if opts.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -122,16 +132,18 @@ func (e *Engine) Render(ctx context.Context, opts RenderOptions) (*RenderOutput,
 	}
 
 	// 1. 並行実行数の制御。
+	waitStart := time.Now()
 	select {
 	case e.sem <- struct{}{}:
 		defer func() {
 			<-e.sem
 		}()
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, fmt.Errorf("実行枠の待機を中断: %w", ctx.Err())
 	}
 
 	startTime := time.Now()
+	queueWait := startTime.Sub(waitStart).Round(time.Millisecond)
 
 	// 2. 一時ワークスペースの作成。
 	ws, err := NewWorkspace()
@@ -165,7 +177,13 @@ func (e *Engine) Render(ctx context.Context, opts RenderOptions) (*RenderOutput,
 	dviOutput, err := e.compiler.CompileDVI(ctx, ws)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, fmt.Errorf("uplatex の実行を中断 (実行枠の待機 %s): %w", queueWait, ctx.Err())
+		}
+
+		// 終了状態が得られないエラーは、起動の失敗など実行環境の不備である。
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			return nil, fmt.Errorf("TeX コンパイルの実行に失敗しました: %w", err)
 		}
 
 		logRes := ExtractLogFromWorkspace(ws, dviOutput)
@@ -180,7 +198,7 @@ func (e *Engine) Render(ctx context.Context, opts RenderOptions) (*RenderOutput,
 	svgData, err := e.compiler.ConvertSVG(ctx, ws)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.Canceled) {
-			return nil, ctx.Err()
+			return nil, fmt.Errorf("dvisvgm の実行を中断 (実行枠の待機 %s): %w", queueWait, ctx.Err())
 		}
 		return nil, fmt.Errorf("SVG 変換に失敗しました: %w", err)
 	}
