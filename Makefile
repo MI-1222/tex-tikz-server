@@ -81,17 +81,29 @@ docker-stop:
 	@docker stop $(CONTAINER_NAME) >/dev/null 2>&1 || true
 	@docker rm $(CONTAINER_NAME) >/dev/null 2>&1 || true
 
+# test-container で字形の有無を確かめる文字のコードポイント (重複なし)。
+# 前半は明朝の「コンテナテスト」、後半はゴシックの「ゴシック」。
+# 片方の書体の欠けを見逃さないように、2 つの書体では同じ文字を使わない。
+CONTAINER_GLYPHS = 12467 12531 12486 12490 12473 12488 12468 12471 12483 12463
+
 # コンテナ起動からテスト・停止までの自動検証。
+# フォントを読めなくても描画は成功するため、応答の SVG に各文字の字形の定義があることも確かめる。
+# 字形の定義の ID は「g<書体の番号>-<文字のコードポイント>」の形を前提とする。
 test-container: docker-run
 	@echo "コンテナの起動待機中..."
 	@sleep 2
 	@echo "1. ヘルスチェックテスト:"
 	@curl -sf http://localhost:$(PORT)/health | grep '"status":"ok"' && echo " [PASS] /health 応答確認"
 	@echo "2. TikZ レンダリングテスト (日本語含む):"
-	@curl -sf -X POST http://localhost:$(PORT)/api/v1/render/tikz \
+	@response=$$(curl -sf -X POST http://localhost:$(PORT)/api/v1/render/tikz \
 		-H "Content-Type: application/json" \
 		-H "X-API-Key: $(API_KEY)" \
-		-d '{"code":"\\begin{tikzpicture}\n\\draw (0,0) circle (1cm);\n\\node at (0,0) {コンテナテスト};\n\\end{tikzpicture}"}' | grep '"status":"success"' && echo " [PASS] TikZ レンダリング成功"
+		-d '{"code":"\\begin{tikzpicture}\n\\draw (0,0) circle (1cm);\n\\node at (0,0) {コンテナテスト};\n\\node at (0,2) {\\textsf{ゴシック}};\n\\end{tikzpicture}"}') && \
+		printf '%s\n' "$$response" | grep '"status":"success"' && echo " [PASS] TikZ レンダリング成功" && \
+		for codepoint in $(CONTAINER_GLYPHS); do \
+			printf '%s\n' "$$response" | grep -q "id='g[0-9]*-$$codepoint'" || \
+				{ echo " [FAIL] 日本語の字形の描画に失敗。コードポイント=$$codepoint"; exit 1; }; \
+		done && echo " [PASS] 日本語の字形の描画に成功。"
 	@$(MAKE) docker-stop
 	@echo "=== コンテナテスト完了: 全テスト正常終了 ==="
 
