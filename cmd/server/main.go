@@ -37,6 +37,11 @@ const (
 func main() {
 	log.Println("TikZ / TeX レンダリングサーバーを初期化しています...")
 
+	// 子プロセスから環境変数を読まれないようにする。保護できない状態では起動しない。
+	if err := setNonDumpable(); err != nil {
+		log.Fatalf("プロセスの保護に失敗しました: %v", err)
+	}
+
 	// 1. 設定の読み込み
 	cfg, err := config.Load()
 	if err != nil {
