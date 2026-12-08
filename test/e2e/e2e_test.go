@@ -24,6 +24,10 @@ import (
 
 const defaultTestAPIKey = "e2e_secret_test_key_12345"
 
+// maxCacheHitLatency は、キャッシュヒットの応答時間 (HTTP の往復を含む) の上限。
+// 手元で動かすサーバーかコンテナを対象とした値で、ネットワーク越しのサーバーは想定しない。
+const maxCacheHitLatency = 50 * time.Millisecond
+
 // getTestAPIKey はテスト用 API キーを返却する。
 func getTestAPIKey() string {
 	if key := os.Getenv("API_KEY"); key != "" {
@@ -195,15 +199,16 @@ func TestE2E_RenderTikz_Basic(t *testing.T) {
 	}
 }
 
-// TestE2E_RenderTikz_JapaneseText は日本語テキスト(明朝/ゴシック)を含むレンダリングを検証する。
+// TestE2E_RenderTikz_JapaneseText は日本語テキスト(明朝/ゴシック)の字形が SVG に描かれることを検証する。
 func TestE2E_RenderTikz_JapaneseText(t *testing.T) {
 	testenv.SkipWithoutTeXOrServer(t)
 
 	baseURL, cleanup := getTestServerURL(t)
 	defer cleanup()
 
+	const minchoText, gothicText = "明朝テキスト", "ゴシックテキスト"
 	reqPayload := gen.RenderTikzRequest{
-		Code: "\\begin{tikzpicture}\n\\node[draw, circle] at (0,0) {明朝テキスト};\n\\node[draw, rectangle] at (0,2) {\\textsf{ゴシックテキスト}};\n\\end{tikzpicture}",
+		Code: "\\begin{tikzpicture}\n\\node[draw, circle] at (0,0) {" + minchoText + "};\n\\node[draw, rectangle] at (0,2) {\\textsf{" + gothicText + "}};\n\\end{tikzpicture}",
 	}
 
 	resp, body := sendRequest(t, http.MethodPost, baseURL+"/api/v1/render/tikz", getTestAPIKey(), reqPayload)
@@ -220,9 +225,12 @@ func TestE2E_RenderTikz_JapaneseText(t *testing.T) {
 	if renderResp.Status != "success" {
 		t.Errorf("Status が不正です: %s", renderResp.Status)
 	}
-	// SVG 内にテキストまたはフォントグリフが含まれることを確認
-	if !strings.Contains(renderResp.Svg, "<svg") {
-		t.Errorf("SVG が生成されていません: %s", renderResp.Svg)
+	unresolved, missing := findMissingGlyphs(renderResp.Svg, minchoText+gothicText)
+	if len(unresolved) > 0 {
+		t.Errorf("字形の定義が無いため描画に失敗。参照先=%v", unresolved)
+	}
+	if missing != "" {
+		t.Errorf("日本語の字形の描画に失敗。対象の文字=%q", missing)
 	}
 }
 
@@ -275,9 +283,45 @@ func TestE2E_RenderTikz_CacheHit(t *testing.T) {
 		t.Errorf("キャッシュされた SVG が元の SVG と一致しません")
 	}
 
-	// キャッシュヒット時のレイテンシが十分高速（10ms 以下目安、HTTP オーバーヘッド考慮で 50ms 未満）であることの確認
-	if elapsed > 50*time.Millisecond {
-		t.Logf("注意: キャッシュヒットのレスポンス時間=%v", elapsed)
+	if elapsed > maxCacheHitLatency {
+		t.Errorf("キャッシュヒットの応答時間が上限を超えたため失敗。上限=%v, 実際=%v", maxCacheHitLatency, elapsed)
+	}
+}
+
+// TestE2E_RenderTikz_Timeout は、終わらない入力が timeout_ms の期限で打ち切られ、504 になることを検証する。
+func TestE2E_RenderTikz_Timeout(t *testing.T) {
+	testenv.SkipWithoutTeXOrServer(t)
+
+	baseURL, cleanup := getTestServerURL(t)
+	defer cleanup()
+
+	// 自身を呼び続けるマクロは、メモリを使い切らずに実行が続くため、機械の速さによらず期限切れになる。
+	timeoutMs := 1000
+	reqPayload := gen.RenderTikzRequest{
+		Code:      "\\begin{tikzpicture}\n\\def\\spin{\\spin}\\spin\n\\end{tikzpicture}",
+		TimeoutMs: &timeoutMs,
+	}
+
+	startTime := time.Now()
+	resp, body := sendRequest(t, http.MethodPost, baseURL+"/api/v1/render/tikz", getTestAPIKey(), reqPayload)
+	elapsed := time.Since(startTime)
+
+	if resp.StatusCode != http.StatusGatewayTimeout {
+		t.Fatalf("期限切れの応答に失敗。期待値=%d, 実際=%d, body=%s", http.StatusGatewayTimeout, resp.StatusCode, string(body))
+	}
+
+	var errResp gen.ErrorResponse
+	if err := json.Unmarshal(body, &errResp); err != nil {
+		t.Fatalf("JSON の解析に失敗。%v", err)
+	}
+	if errResp.Status != "error" || errResp.ErrorCode != "TIMEOUT" {
+		t.Errorf("ErrorResponse の内容の確認に失敗。%+v", errResp)
+	}
+
+	// 上限は、timeout_ms が無視されてサーバーの期限 (既定 10 秒) で打ち切られた場合を検出するための値。
+	deadline := time.Duration(timeoutMs) * time.Millisecond
+	if elapsed < deadline || elapsed > 5*time.Second {
+		t.Errorf("timeout_ms の期限での打ち切りに失敗。期限=%v, 応答時間=%v", deadline, elapsed)
 	}
 }
 
