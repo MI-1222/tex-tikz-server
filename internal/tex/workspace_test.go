@@ -1,6 +1,8 @@
 package tex
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -99,5 +101,135 @@ func TestWorkspace_PrepareFontmap(t *testing.T) {
 	// txt ファイルはコピー/リンク対象外であることを確認
 	if _, err := os.Stat(filepath.Join(ws.Dir, "readme.txt")); !os.IsNotExist(err) {
 		t.Errorf("対象外の readme.txt が配置されている。")
+	}
+}
+
+// TestWorkspace_PrepareFontmap_RelativeDir は、相対パスのフォントディレクトリを指定しても、
+// 配置したファイルを一時作業ディレクトリから読めることをテストする。
+func TestWorkspace_PrepareFontmap_RelativeDir(t *testing.T) {
+	const fontDir = "fonts"
+	files := map[string]string{
+		"fontmap.map": "dummy map",
+		"font.otf":    "dummy otf",
+	}
+
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir(fontDir, 0700); err != nil {
+		t.Fatalf("ダミーフォントディレクトリの作成エラー: %v", err)
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(fontDir, name), []byte(content), 0600); err != nil {
+			t.Fatalf("ダミーファイル %s の作成エラー: %v", name, err)
+		}
+	}
+
+	ws, err := NewWorkspace()
+	if err != nil {
+		t.Fatalf("NewWorkspace() の作成エラー: %v", err)
+	}
+	defer func() {
+		_ = ws.Cleanup()
+	}()
+
+	if err := ws.PrepareFontmap(fontDir); err != nil {
+		t.Fatalf("PrepareFontmap() エラー: %v", err)
+	}
+
+	// os.ReadFile はリンクをたどるため、リンク切れなら失敗する。
+	for name, want := range files {
+		got, err := os.ReadFile(filepath.Join(ws.Dir, name))
+		if err != nil {
+			t.Errorf("%s の読み取りに失敗: %v", name, err)
+			continue
+		}
+		if string(got) != want {
+			t.Errorf("%s の内容が不一致: got %q, want %q", name, got, want)
+		}
+	}
+}
+
+// TestWorkspace_PrepareFontmap_DotDotAfterSymlink は、シンボリックリンクの後に .. が続く相対パスを、
+// OS と同じ順序 (リンクをたどってから親へ戻る) で解決することをテストする。
+func TestWorkspace_PrepareFontmap_DotDotAfterSymlink(t *testing.T) {
+	tests := []struct {
+		name    string
+		workDir string // 一時ディレクトリを基準にした作業ディレクトリ。
+		fontDir string
+	}{
+		{name: "作業ディレクトリがシンボリックリンク", workDir: "link", fontDir: "../fonts"},
+		{name: "FONT_DIR の途中がシンボリックリンク", workDir: ".", fontDir: "link/../fonts"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// link は real/deep/cwd を指すため、link/.. は real/deep になる。
+			// 直下の fonts は、.. を文字列として畳んだ場合に読まれる別のディレクトリ。
+			base := t.TempDir()
+			dirs := map[string]string{
+				filepath.Join(base, "real", "deep", "fonts"): "expected",
+				filepath.Join(base, "fonts"):                 "wrong",
+			}
+			names := []string{"fontmap.map", "font.otf"}
+			for dir, content := range dirs {
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatalf("ディレクトリの作成エラー: %v", err)
+				}
+				for _, name := range names {
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+						t.Fatalf("ダミーファイル %s の作成エラー: %v", name, err)
+					}
+				}
+			}
+			cwd := filepath.Join(base, "real", "deep", "cwd")
+			if err := os.Mkdir(cwd, 0700); err != nil {
+				t.Fatalf("ディレクトリの作成エラー: %v", err)
+			}
+			if err := os.Symlink(cwd, filepath.Join(base, "link")); err != nil {
+				t.Fatalf("シンボリックリンクの作成エラー: %v", err)
+			}
+			// t.Chdir は環境変数 PWD も、リンクを含むままの絶対パスに設定する。
+			t.Chdir(filepath.Join(base, tt.workDir))
+
+			ws, err := NewWorkspace()
+			if err != nil {
+				t.Fatalf("NewWorkspace() の作成エラー: %v", err)
+			}
+			defer func() {
+				_ = ws.Cleanup()
+			}()
+
+			if err := ws.PrepareFontmap(tt.fontDir); err != nil {
+				t.Fatalf("PrepareFontmap() エラー: %v", err)
+			}
+
+			for _, name := range names {
+				got, err := os.ReadFile(filepath.Join(ws.Dir, name))
+				if err != nil {
+					t.Errorf("%s の読み取りに失敗: %v", name, err)
+					continue
+				}
+				if string(got) != "expected" {
+					t.Errorf("%s の内容が不一致: got %q, want %q", name, got, "expected")
+				}
+			}
+		})
+	}
+}
+
+// TestWorkspace_PrepareFontmap_MissingRelativeDir は、存在しない相対パスを指定した場合に、
+// 原因を判別できるエラーを返すことをテストする。
+func TestWorkspace_PrepareFontmap_MissingRelativeDir(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	ws, err := NewWorkspace()
+	if err != nil {
+		t.Fatalf("NewWorkspace() の作成エラー: %v", err)
+	}
+	defer func() {
+		_ = ws.Cleanup()
+	}()
+
+	if err := ws.PrepareFontmap("missing"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("PrepareFontmap() のエラーが不一致: got %v, want %v", err, fs.ErrNotExist)
 	}
 }

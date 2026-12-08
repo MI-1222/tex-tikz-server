@@ -70,6 +70,10 @@ func (h *Handler) CheckHealth(ctx context.Context, request gen.CheckHealthReques
 
 // RenderTikz は TikZ レンダリングエンドポイント (POST /api/v1/render/tikz) のハンドラー。
 //
+// request.Body が nil の場合は 400 を返す。
+// 生成コードは本文の解析に成功した場合にだけ、Body を設定してこのメソッドを呼ぶため、
+// HTTP 経由ではこの分岐に到達しない。直接呼び出した場合に備えた防御である。
+//
 // timeout_ms が 1000〜15000 の外の場合は 400 を返す。
 // レンダリングの期限は timeout_ms と NewHandler に渡した上限の短いほうで、省略した場合は上限を使う。
 //
@@ -170,7 +174,7 @@ func (h *Handler) RenderTikz(ctx context.Context, request gen.RenderTikzRequestO
 		}
 
 		// タイムアウトエラーのハンドリング
-		if errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "タイムアウト") {
+		if errors.Is(err, context.DeadlineExceeded) {
 			log.Printf("[%s] TikZ のレンダリングに失敗しました (TIMEOUT): 期限 %s: %q",
 				chimiddleware.GetReqID(ctx), timeout, err.Error())
 			return gen.RenderTikz504JSONResponse{
