@@ -27,6 +27,7 @@ func TestTailBuffer(t *testing.T) {
 		return b.String()[:n]
 	}
 	errorLine := "! First error.\n"
+	fileLineError := "./main.tex:17: Undefined control sequence.\n"
 	longErrorLine := "!" + strings.Repeat("e", MaxLogTailChars+100)
 
 	// windowStartsAtError は、末尾の先頭がちょうど最初のエラー行になる内容。
@@ -156,6 +157,22 @@ func TestTailBuffer(t *testing.T) {
 			input: cutBeforeMark,
 			want:  "..." + last(cutBeforeMark),
 		},
+		{
+			name:  "ファイル名と行番号のエラー行が末尾の外",
+			input: filler(100) + fileLineError + errorLine + filler(limit),
+			want:  fileLineError + "..." + filler(limit),
+		},
+		{
+			name:  "改行の無いファイル名と行番号のエラー行",
+			input: fileLineError[:len(fileLineError)-1] + strings.Repeat("e", limit),
+			want: fileLineError[:len(fileLineError)-1] + strings.Repeat("e", MaxLogTailChars-len(fileLineError)+1) +
+				"\n..." + strings.Repeat("e", limit),
+		},
+		{
+			name:  "ドットとスラッシュで始まるエラーでない行は残さない",
+			input: ".\\glue 1.0\n" + "/usr/share/a.sty\n" + errorLine + filler(limit),
+			want:  errorLine + "..." + filler(limit),
+		},
 	}
 
 	chunkSizes := []int{1, 7, 4096, limit - 1, limit, 1 << 20}
@@ -200,8 +217,24 @@ func TestParseLog_TruncatedLongLine(t *testing.T) {
 	}
 }
 
+// TestParseLog_TrailingSpaceInTruncatedLog は「ファイル名:行番号: 」で終わる内容の無い行が、
+// 後続のエラー行を押し出さないことをテストする。
+// [ParseLog] と tailBuffer で、行末の空白の扱いによる判定の差が出ないことの確認。
+func TestParseLog_TrailingSpaceInTruncatedLog(t *testing.T) {
+	const errorLine = "./main.tex:17: Undefined control sequence."
+
+	var buf tailBuffer
+	_, _ = buf.Write([]byte("./main.tex:1: \n" + errorLine + "\n" +
+		strings.Repeat("x\n", maxRetainedOutputBytes)))
+
+	res := ParseLog(string(buf.Bytes()))
+	if res.Summary != errorLine {
+		t.Errorf("後続のエラー行が取れていません: got %q", res.Summary)
+	}
+}
+
 // TestTailBuffer_SkipNonErrorLine はエラー行でないと分かった行を、
-// 空白でない 1 文字目の後は取り込まないことをテストする。
+// それが分かる文字の後は取り込まないことをテストする。
 func TestTailBuffer_SkipNonErrorLine(t *testing.T) {
 	testCases := []struct {
 		name   string
@@ -213,6 +246,10 @@ func TestTailBuffer_SkipNonErrorLine(t *testing.T) {
 		{name: "書き込みをまたぐ行", writes: []string{"ab", "cd"}, want: "a"},
 		{name: "前の行の後の行", writes: []string{"abc\ndef"}, want: "d"},
 		{name: "エラー行は取り込む", writes: []string{"! ab", "cd"}, want: "! abcd"},
+		{name: "パスでないドットの行", writes: []string{".\\glue 1.0"}, want: ".\\"},
+		{name: "パスでない2つのドットの行", writes: []string{".", ".\\kern 1.0"}, want: "..\\"},
+		{name: "3つのドットの行", writes: []string{".../a"}, want: "..."},
+		{name: "相対パスの行は取り込む", writes: []string{".", "./a"}, want: "../a"},
 	}
 
 	for _, tc := range testCases {
@@ -238,6 +275,8 @@ func BenchmarkTailBuffer_NoErrorLine(b *testing.B) {
 	}{
 		{name: "長い行", line: strings.Repeat("x", 79) + "\n"},
 		{name: "短い行", line: "a\n"},
+		// ドットで始まる行は読み飛ばさずに取り込む。TeX のボックスの出力が当てはまる。
+		{name: "ドットで始まる行", line: ".\\glue 3.33333 plus 1.66666 minus 1.11111\n"},
 	}
 
 	// 外部コマンドの出力とファイルの読み込みは、最大 32 KiB ずつ書き込まれる。

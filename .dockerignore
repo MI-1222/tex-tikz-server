@@ -1,3 +1,7 @@
+# 秘密の値を含む環境変数ファイル。
+**/.env*
+!**/.env.example
+
 # Git
 .git
 .gitignore

@@ -17,7 +17,7 @@ const MaxLogTailLines = 30
 
 // ParseResult は TeX ログの解析結果。
 type ParseResult struct {
-	// Summary は主要なエラーメッセージの要約(! で始まる行など)。
+	// Summary は主要なエラーメッセージの要約(最初のエラー行など)。
 	Summary string
 
 	// Tail はクライアント返却用のログ末尾抜粋。
@@ -82,7 +82,7 @@ func ParseLog(logContent string) ParseResult {
 // main.log を読み取って解析する。
 // main.log が存在しないか、空か、読めない場合は fallbackOutput を解析する。
 //
-// 大きな main.log はメモリに全体を載せず、末尾と最初の ! 行だけを解析する。
+// 大きな main.log はメモリに全体を載せず、末尾と最初のエラー行だけを解析する。
 // そのため [ParseResult.ErrorLines] は、ログのすべてのエラー行を含むとは限らない。
 // ログにエラー行があれば、少なくとも最初の 1 行は含む。
 func ExtractLogFromWorkspace(ws *Workspace, fallbackOutput []byte) ParseResult {

@@ -38,6 +38,7 @@ func TestMain(m *testing.M) {
 
 // hangingCommand は、子プロセスを起動したまま終わらない偽のコマンド。
 // 子プロセスの ID は CHILD_PID_FILE に書く。
+// サーバーはコマンドに渡す環境変数を絞るため、CHILD_PID_FILE は startServer がスクリプトの先頭で定義する。
 const hangingCommand = `sleep 60 &
 echo $! > "$CHILD_PID_FILE.tmp"
 mv "$CHILD_PID_FILE.tmp" "$CHILD_PID_FILE"
@@ -325,7 +326,8 @@ func startServer(t *testing.T, uplatex, dvisvgm string, wrapper ...string) *serv
 		"dvisvgm": dvisvgm,
 	}
 	for name, body := range commands {
-		if err := os.WriteFile(filepath.Join(binDir, name), []byte("#!/bin/sh\n"+body), 0700); err != nil {
+		script := "#!/bin/sh\nCHILD_PID_FILE='" + srv.pidFile + "'\n" + body
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte(script), 0700); err != nil {
 			t.Fatalf("偽の %s の作成に失敗: %v", name, err)
 		}
 	}
@@ -359,7 +361,6 @@ func startServer(t *testing.T, uplatex, dvisvgm string, wrapper ...string) *serv
 		"FONT_DIR=" + t.TempDir(),
 		"EXEC_TIMEOUT_SEC=15",
 		"TMPDIR=" + srv.tmpDir,
-		"CHILD_PID_FILE=" + srv.pidFile,
 	}
 	srv.cmd.Stdout = logOutput
 	srv.cmd.Stderr = logOutput

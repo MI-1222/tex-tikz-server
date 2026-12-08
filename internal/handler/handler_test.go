@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -756,7 +757,7 @@ func TestRenderTikz_FailureLog(t *testing.T) {
 }
 
 // TestRenderTikz_CompileErrorLog は実際の tex.Engine が main.log から要約を取り出す場合に、
-// ログには最初の ! の行だけが出て、main.log の残りと利用者の入力は出ないことを検証する。
+// ログには要約にしたエラー行だけが出て、main.log の残りと利用者の入力は出ないことを検証する。
 func TestRenderTikz_CompileErrorLog(t *testing.T) {
 	// 入力を含む main.tex を main.log に写し、ログ全体が記録されれば分かるようにする。
 	fakeUplatex := filepath.Join(t.TempDir(), "uplatex")
@@ -914,5 +915,57 @@ func TestDocsEndpoints(t *testing.T) {
 	}
 	if !strings.Contains(recDocs.Body.String(), "SwaggerUIBundle") {
 		t.Errorf("/docs の HTML 内容が不正です: %s", recDocs.Body.String())
+	}
+}
+
+// TestDocsExternalAssets は /docs が外部から読み込む資産について、版の固定と SRI を検証する。
+//
+// 期待値は指定した版の配布物から求めた値。版を上げる場合は、URL とハッシュをともに更新する。
+func TestDocsExternalAssets(t *testing.T) {
+	const base = "https://unpkg.com/swagger-ui-dist@5.36.0/"
+	// 値は integrity 属性の期待値。アイコンはブラウザーが SRI を検査しないため空。
+	want := map[string]string{
+		base + "swagger-ui.css":                  "sha384-z/AtSaOHGn5MJ5auAHXUypohywlIWLBZo1jeGmhdpVIbCnFhxAH92cwdV41oyINc",
+		base + "favicon-32x32.png":               "",
+		base + "swagger-ui-bundle.js":            "sha384-fUpRgC19yPykTqzdrUbdAg8NTiu16NEKf9U12J+IJWCg8/1mEI8f2+PEIz60Wyd+",
+		base + "swagger-ui-standalone-preset.js": "sha384-My2aDM4r2Mbm3ybHcubKm9O9U8FEjvF/O5nGvE9YK5dzqOTbWEKa79RPJ1krdMaF",
+	}
+
+	rec := httptest.NewRecorder()
+	handler.ServeSwaggerUI(rec, httptest.NewRequest(http.MethodGet, "/docs", nil))
+
+	tagPattern := regexp.MustCompile(`(?i)<(?:script|link)\b[^>]*>`)
+	refPattern := regexp.MustCompile(`(?i)\b(?:src|href)\b`)
+	urlPattern := regexp.MustCompile(`\s(?:src|href)="([^"]*)"`)
+	found := map[string]bool{}
+	for _, tag := range tagPattern.FindAllString(rec.Body.String(), -1) {
+		match := urlPattern.FindStringSubmatch(tag)
+		if match == nil {
+			// 引用符や大文字などの書き方の違いで、検査をすり抜けさせない。
+			if refPattern.MatchString(tag) {
+				t.Errorf("読み込み先を取り出せない書き方です: %s", tag)
+			}
+			continue // 読み込み先の無いインラインのスクリプト。
+		}
+		integrity, ok := want[match[1]]
+		if !ok {
+			t.Errorf("想定しない読み込み先です: %s", tag)
+			continue
+		}
+		found[match[1]] = true
+		if integrity == "" {
+			continue
+		}
+		if !strings.Contains(tag, ` integrity="`+integrity+`"`) {
+			t.Errorf("integrity が無いか不正です: %s", tag)
+		}
+		if !strings.Contains(tag, ` crossorigin="anonymous"`) {
+			t.Errorf("crossorigin が無いか不正です: %s", tag)
+		}
+	}
+	for url := range want {
+		if !found[url] {
+			t.Errorf("読み込みがありません: %s", url)
+		}
 	}
 }

@@ -36,7 +36,7 @@ func TestTemplateEngine_Render(t *testing.T) {
 			},
 			wantSubstr: []string{
 				`\def\pgfsysdriver{pgfsys-dvisvgm.def}`,
-				`\documentclass[uplatex, tikz, border=0pt, class=jsarticle]{standalone}`,
+				`\documentclass[dvisvgm, uplatex, tikz, border=0pt, class=jsarticle]{standalone}`,
 				`\usetikzlibrary{arrows.meta, positioning, calc, backgrounds, quotes, angles, fpu}`,
 				`\usepackage{amsmath, amssymb}`,
 				`\usepackage{pgfplots}`,

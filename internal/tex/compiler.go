@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -36,9 +37,10 @@ func NewCompiler() *Compiler {
 
 // CompileDVI はワークスペース内の main.tex に対し uplatex を実行して main.dvi を生成する。
 // 安全のため -no-shell-escape を強制し、非対話モード (-interaction=nonstopmode) で実行する。
+// 環境変数は childEnv で絞る。
 //
 // 返すのは標準出力と標準エラーをまとめた内容で、失敗した場合も返す。
-// 大きな出力は末尾だけを保持し、最初の ! 行が末尾に残らない場合はその行を前に置く。
+// 大きな出力は末尾だけを保持し、最初のエラー行が末尾に残らない場合はその行を前に置く。
 //
 // ctx が終了した場合は、uplatex とその子孫のプロセスを停止する。
 func (c *Compiler) CompileDVI(ctx context.Context, ws *Workspace) ([]byte, error) {
@@ -104,15 +106,39 @@ func (c *Compiler) ConvertSVG(ctx context.Context, ws *Workspace) (string, error
 }
 
 // newCommand は、専用のプロセスグループで動くコマンドを作る。
+// 環境変数は、サーバーの環境変数を childEnv で絞ったものを渡す。
 // ctx が終了した場合は、子孫を含むグループ全体を停止する。
 func newCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = childEnv(os.Environ())
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		return killProcessGroup(cmd.Process.Pid)
 	}
 	cmd.WaitDelay = pipeWaitDelay
 	return cmd
+}
+
+// childEnv は、"名前=値" の並び environ から、子プロセスに渡す環境変数を作る。
+//
+// 子プロセスに API_KEY などの秘密を引き継がないため、
+// PATH、HOME、TMPDIR と、名前が TEXMF で始まるものだけを残す。
+// TEXMFOUTPUT は、指すディレクトリの下を絶対パスで読めるようになるため除く。
+// TEXMF_OUTPUT_DIRECTORY もこのサーバーでは使わず、TeX の版によっては同じ働きをするため除く。
+//
+// openin_any=p を加え、絶対パス、親ディレクトリ、ドットで始まる名前を直接書いた読み込みを拒否させる。
+// これは補助的な制限で、任意のファイルの読み込みを防ぐ境界ではない。
+func childEnv(environ []string) []string {
+	env := []string{"openin_any=p"}
+	for _, entry := range environ {
+		name, _, _ := strings.Cut(entry, "=")
+		switch {
+		case name == "TEXMFOUTPUT", name == "TEXMF_OUTPUT_DIRECTORY":
+		case name == "PATH", name == "HOME", name == "TMPDIR", strings.HasPrefix(name, "TEXMF"):
+			env = append(env, entry)
+		}
+	}
+	return env
 }
 
 // runCommand は、newCommand で作ったコマンドを実行する。
@@ -153,11 +179,16 @@ func BuildDVIArgs() []string {
 
 // BuildSVGArgs は ConvertSVG が dvisvgm に渡す引数を返す。
 // mapFileName が空の場合は、ワークスペースに置く fontmap.map を指定する。
+//
+// 利用者の入力の PostScript を実行させないため、--no-specials=ps を必ず含める。
+// PostScript の special はコマンドの実行やファイルの読み書きができ、uplatex の -no-shell-escape は及ばない。
+// この指定により、PostScript の special に頼る描画は SVG に反映されない。
 func BuildSVGArgs(mapFileName string) []string {
 	if mapFileName == "" {
 		mapFileName = "fontmap.map"
 	}
 	return []string{
+		"--no-specials=ps",
 		"--no-fonts",
 		"--fontmap=" + mapFileName,
 		"--clipjoin",

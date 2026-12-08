@@ -39,7 +39,65 @@ l.13 \invalidcmd
 	}
 }
 
-// TestParseLog_NoErrors は ! を含まないログのパース処理をテストする。
+// TestParseLog_FileLineErrors は、uplatex の -file-line-error が出す
+// 「ファイル名:行番号: 内容」の行を、エラー行として扱うことをテストする。
+// ./main.tex の正例は実際の main.log の行で、ほかの入力は条件の境界を確かめるためのもの。
+func TestParseLog_FileLineErrors(t *testing.T) {
+	const fallback = "uplatex compilation failed."
+	const systemFile = "/usr/share/texlive/texmf-dist/tex/latex/a/a.sty:3: Undefined control sequence."
+
+	testCases := []struct {
+		name string
+		line string
+		// want は期待する要約。エラー行でなければ固定の文言になる。
+		want string
+	}{
+		{name: "未定義の命令", line: "./main.tex:17: Undefined control sequence."},
+		{name: "折り返された未知のキー", line: "./main.tex:17: Package pgfkeys Error: I do not know the key '/tikz/nosuchkey' a"},
+		{name: "未定義の環境", line: "./main.tex:16: LaTeX Error: Environment nosuchenv undefined."},
+		{name: "緊急停止", line: "./main.tex:14: Emergency stop."},
+		{name: "絶対パスのファイル", line: systemFile},
+		{name: "親ディレクトリのファイル", line: "../a.tex:1: Undefined control sequence."},
+		{name: "行番号が無い", line: "./main.tex: not an error", want: fallback},
+		{name: "拡張子が無い", line: "/tikz/key:12: not an error", want: fallback},
+		{name: "行の途中のファイル名", line: "/tikz/key: see ./main.tex:17: not an error", want: fallback},
+		{name: "切り詰めの目印の後の断片", line: ".../a.tex:1: not an error", want: fallback},
+		{name: "内容の無い区切り", line: "./main.tex:17:not an error", want: fallback},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			want, wantCount := tc.want, 0
+			if want == "" {
+				want, wantCount = tc.line, 1
+			}
+
+			res := ParseLog("(./main.tex\n" + tc.line + "\nl.17 \\nosuchcmd\n")
+			if res.Summary != want {
+				t.Errorf("要約が異なります: got %q, want %q", res.Summary, want)
+			}
+			if len(res.ErrorLines) != wantCount {
+				t.Errorf("エラー行の数が異なります: got %q, want %d 件", res.ErrorLines, wantCount)
+			}
+		})
+	}
+}
+
+// TestParseLog_FirstErrorLine は、形式の異なるエラー行が並ぶ場合に、
+// 先に出た行を要約にすることをテストする。入力は実際の main.log の行。
+func TestParseLog_FirstErrorLine(t *testing.T) {
+	const cause = "! LaTeX Error: File `nosuchpackagexyz.sty' not found."
+
+	res := ParseLog(cause + "\n./main.tex:14: Emergency stop.\n")
+	if res.Summary != cause {
+		t.Errorf("要約が異なります: got %q", res.Summary)
+	}
+	if len(res.ErrorLines) != 2 {
+		t.Errorf("エラー行の数が異なります: got %q, want 2 件", res.ErrorLines)
+	}
+}
+
+// TestParseLog_NoErrors はエラー行を含まないログのパース処理をテストする。
 func TestParseLog_NoErrors(t *testing.T) {
 	sampleLog := `This is e-pTeX...
 Output written on main.dvi (1 page, 400 bytes).

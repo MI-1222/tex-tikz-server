@@ -31,7 +31,7 @@ func TestNewCompiler(t *testing.T) {
 // TestBuildArgs はコマンド引数の構築をテストする。
 func TestBuildArgs(t *testing.T) {
 	svgArgs := func(mapFileName string) []string {
-		return []string{"--no-fonts", "--fontmap=" + mapFileName, "--clipjoin", "--precision=2", "--stdout", "main.dvi"}
+		return []string{"--no-specials=ps", "--no-fonts", "--fontmap=" + mapFileName, "--clipjoin", "--precision=2", "--stdout", "main.dvi"}
 	}
 
 	testCases := []struct {
@@ -95,6 +95,90 @@ func TestCompiler_CommandArgs(t *testing.T) {
 			got := strings.Split(strings.TrimSuffix(tc.output, "\n"), "\n")
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("コマンドに渡った引数が一致しません: got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestCompiler_CommandEnv は、コマンドに渡る環境変数が TeX の実行に使うものに限られ、
+// ファイルの読み込みを制限する openin_any=p を含むことをテストする。
+func TestCompiler_CommandEnv(t *testing.T) {
+	ws, err := NewWorkspace()
+	if err != nil {
+		t.Fatalf("NewWorkspace() エラー: %v", err)
+	}
+	defer func() {
+		_ = ws.Cleanup()
+	}()
+
+	passed := map[string]string{
+		"PATH":      os.Getenv("PATH"),
+		"HOME":      t.TempDir(),
+		"TMPDIR":    os.TempDir(),
+		"TEXMFHOME": t.TempDir(),
+	}
+	for name, value := range passed {
+		t.Setenv(name, value)
+	}
+	// 渡さないもの。秘密の値、読み込みの制限を緩める指定、TEXMF で始まらない TeX の指定。
+	t.Setenv("API_KEY", "dummy-api-key")
+	t.Setenv("OTHER_SECRET", "dummy-secret")
+	t.Setenv("TEXINPUTS", t.TempDir())
+	t.Setenv("TEXMFOUTPUT", "/")
+	t.Setenv("TEXMF_OUTPUT_DIRECTORY", "/")
+	t.Setenv("openin_any", "a")
+	t.Setenv("openin_any_uplatex", "a")
+
+	// 受け取った環境変数を出力するコマンドに置き換える。
+	printEnv := writeScript(t, "env\n")
+	c := &Compiler{UplatexCmd: printEnv, DvisvgmCmd: printEnv}
+	ctx := context.Background()
+
+	dviOutput, err := c.CompileDVI(ctx, ws)
+	if err != nil {
+		t.Fatalf("CompileDVI() エラー: %v", err)
+	}
+	svgOutput, err := c.ConvertSVG(ctx, ws)
+	if err != nil {
+		t.Fatalf("ConvertSVG() エラー: %v", err)
+	}
+
+	testCases := []struct {
+		name   string
+		output string
+	}{
+		{name: "CompileDVI", output: string(dviOutput)},
+		{name: "ConvertSVG", output: svgOutput},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := make(map[string]string)
+			for line := range strings.Lines(tc.output) {
+				name, value, found := strings.Cut(strings.TrimSuffix(line, "\n"), "=")
+				if found {
+					got[name] = value
+				}
+			}
+
+			for name, want := range passed {
+				if got[name] != want {
+					t.Errorf("環境変数 %s が一致しません: got %q, want %q", name, got[name], want)
+				}
+			}
+			if got["openin_any"] != "p" {
+				t.Errorf("openin_any が一致しません: got %q, want %q", got["openin_any"], "p")
+			}
+			// sh が自分で加える名前。
+			addedByShell := []string{"PWD", "OLDPWD", "SHLVL", "_"}
+			for name := range got {
+				_, isPassed := passed[name]
+				// テストの実行環境に元からある TEXMF の指定は、渡す対象である。
+				isOtherTexmf := strings.HasPrefix(name, "TEXMF") &&
+					name != "TEXMFOUTPUT" && name != "TEXMF_OUTPUT_DIRECTORY"
+				if !isPassed && !isOtherTexmf && name != "openin_any" && !slices.Contains(addedByShell, name) {
+					t.Errorf("渡さない環境変数が子プロセスにあります: %s", name)
+				}
 			}
 		})
 	}

@@ -11,8 +11,12 @@ import (
 //
 // uplatex + standalone + jsarticle + dvisvgm ドライバを基盤とし、
 // 代表的な TikZ ライブラリおよび pgfplots を組み込む。
+//
+// クラスオプションの dvisvgm は、graphicx にも dvisvgm 用のドライバを使わせる指定。
+// 指定しないと dvips 用になり、\rotatebox や \scalebox が PostScript の special を出すため、
+// PostScript を無効にした dvisvgm では回転と拡大が SVG に反映されない。
 const latexTemplateSource = `\def\pgfsysdriver{pgfsys-dvisvgm.def}
-\documentclass[uplatex, tikz, border=0pt, class=jsarticle]{standalone}
+\documentclass[dvisvgm, uplatex, tikz, border=0pt, class=jsarticle]{standalone}
 \usetikzlibrary{arrows.meta, positioning, calc, backgrounds, quotes, angles, fpu}
 \usepackage{amsmath, amssymb}
 \usepackage{pgfplots}

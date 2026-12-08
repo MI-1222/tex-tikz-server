@@ -11,13 +11,21 @@ import (
 )
 
 // swaggerUIHTML は Swagger UI を CDN 経由で読み込む HTML テンプレート。
+//
+// 読み込むスクリプトは API と同じオリジンで動くため、版を固定し、SRI (integrity) で内容を検証する。
+// 版を上げる場合は、すべての URL の版と integrity の値をともに更新する。
+// 値は、配布物の各ファイルを次のコマンドに渡して求め、先頭に "sha384-" を付けたもの。
+//
+//	openssl dgst -sha384 -binary <ファイル> | openssl base64 -A
+//
+// アイコンは、ブラウザーが SRI を検査しないため、版の固定だけを行う。
 const swaggerUIHTML = `<!DOCTYPE html>
 <html lang="ja">
 <head>
   <meta charset="UTF-8">
   <title>TikZ Rendering Service - API ドキュメント</title>
-  <link rel="stylesheet" type="text/css" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css">
-  <link rel="icon" type="image/png" href="https://unpkg.com/swagger-ui-dist@5/favicon-32x32.png" sizes="32x32" />
+  <link rel="stylesheet" type="text/css" href="https://unpkg.com/swagger-ui-dist@5.36.0/swagger-ui.css" integrity="sha384-z/AtSaOHGn5MJ5auAHXUypohywlIWLBZo1jeGmhdpVIbCnFhxAH92cwdV41oyINc" crossorigin="anonymous">
+  <link rel="icon" type="image/png" href="https://unpkg.com/swagger-ui-dist@5.36.0/favicon-32x32.png" sizes="32x32" />
   <style>
     html {
       box-sizing: border-box;
@@ -38,8 +46,8 @@ const swaggerUIHTML = `<!DOCTYPE html>
 </head>
 <body>
   <div id="swagger-ui"></div>
-  <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js" charset="UTF-8"></script>
-  <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-standalone-preset.js" charset="UTF-8"></script>
+  <script src="https://unpkg.com/swagger-ui-dist@5.36.0/swagger-ui-bundle.js" integrity="sha384-fUpRgC19yPykTqzdrUbdAg8NTiu16NEKf9U12J+IJWCg8/1mEI8f2+PEIz60Wyd+" crossorigin="anonymous" charset="UTF-8"></script>
+  <script src="https://unpkg.com/swagger-ui-dist@5.36.0/swagger-ui-standalone-preset.js" integrity="sha384-My2aDM4r2Mbm3ybHcubKm9O9U8FEjvF/O5nGvE9YK5dzqOTbWEKa79RPJ1krdMaF" crossorigin="anonymous" charset="UTF-8"></script>
   <script>
     window.onload = function() {
       const ui = SwaggerUIBundle({

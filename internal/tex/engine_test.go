@@ -135,6 +135,46 @@ echo
 	}
 }
 
+// TestEngine_Render_FileLineError は「ファイル名:行番号: 内容」のエラー行が、
+// uplatex の異常終了でも正常終了でも CompileError の要約になることをテストする。
+func TestEngine_Render_FileLineError(t *testing.T) {
+	const errorLine = "./main.tex:17: Undefined control sequence."
+
+	testCases := []struct {
+		name string
+		exit string
+	}{
+		{name: "uplatexが異常終了", exit: "exit 1"},
+		{name: "uplatexが正常終了", exit: "exit 0"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			uplatex := writeScript(t, "echo '"+errorLine+"' > main.log\n"+tc.exit+"\n")
+			engine, err := NewEngine(EngineConfig{
+				Compiler:       &Compiler{UplatexCmd: uplatex, DvisvgmCmd: "echo"},
+				MaxConcurrency: 1,
+			})
+			if err != nil {
+				t.Fatalf("NewEngine() エラー: %v", err)
+			}
+
+			_, err = engine.Render(context.Background(), RenderOptions{
+				Code:    `\draw (0,0) -- (1,1);`,
+				Timeout: 5 * time.Second,
+			})
+
+			var compileErr *CompileError
+			if !errors.As(err, &compileErr) {
+				t.Fatalf("エラー型が CompileError ではありません: %T (%v)", err, err)
+			}
+			if compileErr.Message != errorLine {
+				t.Errorf("要約が異なります: got %q", compileErr.Message)
+			}
+		})
+	}
+}
+
 // TestEngine_Render_CommandStartFailure はコマンドを起動できない場合に、
 // 入力の誤りを表す CompileError にならないことをテストする。
 func TestEngine_Render_CommandStartFailure(t *testing.T) {
