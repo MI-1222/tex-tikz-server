@@ -20,7 +20,7 @@ build:
 
 # 単体テスト実行。
 test:
-	go test -v -race -cover ./internal/...
+	go test -v -race -cover ./cmd/... ./internal/...
 
 # test/ 配下のテスト実行 (描画の確認には TeX か SERVER_URL が必要)。
 # TeX の有無や接続先の中身の変化はテストキャッシュの判定に含まれないため、-count=1 を付ける。
