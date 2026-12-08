@@ -131,7 +131,7 @@ func TestE2E_HealthCheck(t *testing.T) {
 		t.Fatalf("JSON パースに失敗しました: %v", err)
 	}
 
-	if healthResp.Status != "ok" || healthResp.Version != "1.0.0" {
+	if healthResp.Status != "ok" || healthResp.Version != "1.1.0" {
 		t.Errorf("HealthResponse の内容が不正です: %+v", healthResp)
 	}
 }

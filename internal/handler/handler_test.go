@@ -71,7 +71,7 @@ func TestCheckHealth(t *testing.T) {
 	}
 
 	body := rec.Body.String()
-	if !strings.Contains(body, `"status":"ok"`) || !strings.Contains(body, `"version":"1.0.0"`) {
+	if !strings.Contains(body, `"status":"ok"`) || !strings.Contains(body, `"version":"1.1.0"`) {
 		t.Errorf("レスポンスボディが不正です: %s", body)
 	}
 }
