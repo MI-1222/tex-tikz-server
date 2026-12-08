@@ -325,7 +325,7 @@ func TestE2E_RenderTikz_Timeout(t *testing.T) {
 	}
 }
 
-// TestE2E_RenderTikz_CompileError は不正な TikZ コードによる 422 応答を検証する。
+// TestE2E_RenderTikz_CompileError は、不正な TikZ コードが 422 になり、message に原因が出ることを検証する。
 func TestE2E_RenderTikz_CompileError(t *testing.T) {
 	testenv.SkipWithoutTeXOrServer(t)
 
@@ -349,6 +349,10 @@ func TestE2E_RenderTikz_CompileError(t *testing.T) {
 
 	if compileErrResp.Status != "error" || compileErrResp.ErrorCode != "COMPILATION_FAILED" {
 		t.Errorf("CompileErrorResponse の内容が不正です: %+v", compileErrResp)
+	}
+	// message は一定の桁で切れるため、キーの名前は途中までを確かめる。
+	if cause := "I do not know the key '/tikz/invalid"; !strings.Contains(compileErrResp.Message, cause) {
+		t.Errorf("message での原因の通知に失敗。期待する部分=%q, 実際=%q", cause, compileErrResp.Message)
 	}
 	if compileErrResp.Log == "" {
 		t.Errorf("エラーログが空です")
