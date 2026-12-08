@@ -31,7 +31,7 @@ func TestNewCompiler(t *testing.T) {
 // TestBuildArgs はコマンド引数の構築をテストする。
 func TestBuildArgs(t *testing.T) {
 	svgArgs := func(mapFileName string) []string {
-		return []string{"--no-fonts", "--fontmap=" + mapFileName, "--clipjoin", "--precision=2", "--stdout", "main.dvi"}
+		return []string{"--no-specials=ps", "--no-fonts", "--fontmap=" + mapFileName, "--clipjoin", "--precision=2", "--stdout", "main.dvi"}
 	}
 
 	testCases := []struct {

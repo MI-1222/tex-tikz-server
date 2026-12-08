@@ -179,11 +179,16 @@ func BuildDVIArgs() []string {
 
 // BuildSVGArgs は ConvertSVG が dvisvgm に渡す引数を返す。
 // mapFileName が空の場合は、ワークスペースに置く fontmap.map を指定する。
+//
+// 利用者の入力の PostScript を実行させないため、--no-specials=ps を必ず含める。
+// PostScript の special はコマンドの実行やファイルの読み書きができ、uplatex の -no-shell-escape は及ばない。
+// この指定により、PostScript の special に頼る描画は SVG に反映されない。
 func BuildSVGArgs(mapFileName string) []string {
 	if mapFileName == "" {
 		mapFileName = "fontmap.map"
 	}
 	return []string{
+		"--no-specials=ps",
 		"--no-fonts",
 		"--fontmap=" + mapFileName,
 		"--clipjoin",
