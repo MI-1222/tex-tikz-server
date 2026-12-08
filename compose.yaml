@@ -9,7 +9,7 @@ services:
       - "${PORT:-8080}:8080"
     environment:
       - PORT=8080
-      - API_KEY=${API_KEY:-dev_secret_key_12345}
+      - API_KEY=${API_KEY:?API_KEY を設定してください}
       - CACHE_SIZE=${CACHE_SIZE:-2000}
       - EXEC_TIMEOUT_SEC=${EXEC_TIMEOUT_SEC:-10}
       - FONT_DIR=/app/fonts
