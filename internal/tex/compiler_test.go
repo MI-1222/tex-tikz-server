@@ -2,10 +2,14 @@ package tex
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -267,5 +271,186 @@ echo 'last stderr line'
 				t.Error("標準エラーの末尾が残っていません。")
 			}
 		})
+	}
+}
+
+// descendantSleep は、子孫のプロセスが出力の管を握り続ける時間 (秒)。
+const descendantSleep = "10"
+
+// returnLimit は、コマンドの終了または取り消しから戻るまでの許容時間。
+// descendantSleep より短く、子孫の終了を待った場合は超える。
+const returnLimit = 5 * time.Second
+
+// waitForPID は、スクリプトが path に書くプロセス ID を待って返す。
+// テストの終了時には、そのプロセスを残さないように停止する。
+func waitForPID(t *testing.T, path string) int {
+	t.Helper()
+	for deadline := time.Now().Add(returnLimit); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		data, err := os.ReadFile(path)
+		if err != nil || !strings.HasSuffix(string(data), "\n") {
+			continue
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil || pid <= 0 {
+			t.Fatalf("プロセス ID の読み取りに失敗しました: %q", data)
+		}
+		t.Cleanup(func() {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		})
+		return pid
+	}
+	t.Error("子孫のプロセス ID が書き出されませんでした。")
+	return 0
+}
+
+// assertProcessGone は、プロセスが終了することを確かめる。
+func assertProcessGone(t *testing.T, pid int) {
+	t.Helper()
+	for deadline := time.Now().Add(returnLimit); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			return
+		}
+	}
+	t.Errorf("子孫のプロセスが残っています: pid=%d", pid)
+}
+
+// TestCompiler_Cancel_KillsDescendants は、実行の取り消しでコマンドの子孫も停止し、
+// 子孫が握る出力の管を待たずに戻ることをテストする。
+func TestCompiler_Cancel_KillsDescendants(t *testing.T) {
+	testCases := []struct {
+		name string
+		run  func(ctx context.Context, command string, ws *Workspace) error
+	}{
+		{name: "CompileDVI", run: func(ctx context.Context, command string, ws *Workspace) error {
+			_, err := (&Compiler{UplatexCmd: command}).CompileDVI(ctx, ws)
+			return err
+		}},
+		{name: "ConvertSVG", run: func(ctx context.Context, command string, ws *Workspace) error {
+			_, err := (&Compiler{DvisvgmCmd: command}).ConvertSVG(ctx, ws)
+			return err
+		}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ws, err := NewWorkspace()
+			if err != nil {
+				t.Fatalf("NewWorkspace() エラー: %v", err)
+			}
+			defer func() {
+				_ = ws.Cleanup()
+			}()
+
+			pidFile := filepath.Join(t.TempDir(), "pid")
+			command := writeScript(t, "sleep "+descendantSleep+" &\necho $! > '"+pidFile+"'\nwait\n")
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				done <- tc.run(ctx, command, ws)
+			}()
+
+			pid := waitForPID(t, pidFile)
+			canceledAt := time.Now()
+			cancel()
+			if err := <-done; err == nil {
+				t.Error("取り消した実行がエラーになりませんでした。")
+			}
+			if elapsed := time.Since(canceledAt); elapsed > returnLimit {
+				t.Errorf("取り消しから戻るまでに時間がかかりすぎています: %v", elapsed)
+			}
+			assertProcessGone(t, pid)
+		})
+	}
+}
+
+// TestCompiler_LingeringDescendant_Success は、コマンドが正常に終了した後も子孫が出力の管を握る場合に、
+// 子孫の終了を待たずに成功として出力を返し、子孫を停止することをテストする。
+func TestCompiler_LingeringDescendant_Success(t *testing.T) {
+	testCases := []struct {
+		name string
+		run  func(command string, ws *Workspace) (string, error)
+	}{
+		{name: "CompileDVI", run: func(command string, ws *Workspace) (string, error) {
+			output, err := (&Compiler{UplatexCmd: command}).CompileDVI(context.Background(), ws)
+			return string(output), err
+		}},
+		{name: "ConvertSVG", run: func(command string, ws *Workspace) (string, error) {
+			return (&Compiler{DvisvgmCmd: command}).ConvertSVG(context.Background(), ws)
+		}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ws, err := NewWorkspace()
+			if err != nil {
+				t.Fatalf("NewWorkspace() エラー: %v", err)
+			}
+			defer func() {
+				_ = ws.Cleanup()
+			}()
+
+			pidFile := filepath.Join(t.TempDir(), "pid")
+			command := writeScript(t, "sleep "+descendantSleep+" &\necho $! > '"+pidFile+"'\necho '<svg/>'\n")
+
+			start := time.Now()
+			output, err := tc.run(command, ws)
+			if err != nil {
+				t.Fatalf("正常終了がエラーになりました: %v", err)
+			}
+			if elapsed := time.Since(start); elapsed > returnLimit {
+				t.Errorf("戻るまでに時間がかかりすぎています: %v", elapsed)
+			}
+			if output != "<svg/>\n" {
+				t.Errorf("出力が一致しません: got %q", output)
+			}
+			assertProcessGone(t, waitForPID(t, pidFile))
+		})
+	}
+}
+
+// TestCompiler_LingeringDescendant_Failure は、コマンドが異常終了した後も子孫が出力の管を握る場合に、
+// 子孫の終了を待たずに戻り、終了状態を持つエラーを返すことをテストする。
+func TestCompiler_LingeringDescendant_Failure(t *testing.T) {
+	ws, err := NewWorkspace()
+	if err != nil {
+		t.Fatalf("NewWorkspace() エラー: %v", err)
+	}
+	defer func() {
+		_ = ws.Cleanup()
+	}()
+
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	command := writeScript(t, "sleep "+descendantSleep+" &\necho $! > '"+pidFile+"'\necho '! Emergency stop.'\nexit 1\n")
+
+	start := time.Now()
+	output, err := (&Compiler{UplatexCmd: command}).CompileDVI(context.Background(), ws)
+	elapsed := time.Since(start)
+	// 残る子孫は、waitForPID が登録する後始末で停止する。
+	waitForPID(t, pidFile)
+
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("終了状態を持つエラーではありません: %v", err)
+	}
+	if elapsed > returnLimit {
+		t.Errorf("戻るまでに時間がかかりすぎています: %v", elapsed)
+	}
+	if string(output) != "! Emergency stop.\n" {
+		t.Errorf("出力が一致しません: got %q", output)
+	}
+}
+
+// TestKillProcessGroup_Empty は、グループにプロセスが残っていない場合に os.ErrProcessDone を返すことをテストする。
+// os/exec は、cmd.Cancel がこの値を返した場合に、取り消しをコマンドのエラーに加えない。
+func TestKillProcessGroup_Empty(t *testing.T) {
+	cmd := newCommand(context.Background(), "true")
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("コマンドの実行に失敗しました: %v", err)
+	}
+
+	if err := killProcessGroup(cmd.Process.Pid); !errors.Is(err, os.ErrProcessDone) {
+		t.Errorf("終了したグループへの停止の結果が一致しません: got %v, want %v", err, os.ErrProcessDone)
 	}
 }

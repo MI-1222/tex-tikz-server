@@ -4,9 +4,17 @@ package tex
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"syscall"
+	"time"
 )
+
+// pipeWaitDelay は、コマンドの終了または取り消しの後に、出力の管が閉じるのを待つ時間。
+// 過ぎた場合は、管を握る子孫のプロセスが残っていても、管を閉じて戻る。
+const pipeWaitDelay = time.Second
 
 // Compiler は uplatex および dvisvgm 外部コマンドを実行して
 // TikZ コードを SVG に変換するラッパー構造体。
@@ -31,6 +39,8 @@ func NewCompiler() *Compiler {
 //
 // 返すのは標準出力と標準エラーをまとめた内容で、失敗した場合も返す。
 // 大きな出力は末尾だけを保持し、最初の ! 行が末尾に残らない場合はその行を前に置く。
+//
+// ctx が終了した場合は、uplatex とその子孫のプロセスを停止する。
 func (c *Compiler) CompileDVI(ctx context.Context, ws *Workspace) ([]byte, error) {
 	if ws == nil || ws.Dir == "" {
 		return nil, fmt.Errorf("無効なワークスペースが指定されました。")
@@ -41,14 +51,14 @@ func (c *Compiler) CompileDVI(ctx context.Context, ws *Workspace) ([]byte, error
 		cmdName = "uplatex"
 	}
 
-	cmd := exec.CommandContext(ctx, cmdName, BuildDVIArgs()...)
+	cmd := newCommand(ctx, cmdName, BuildDVIArgs()...)
 	cmd.Dir = ws.Dir
 
 	var outputBuf tailBuffer
 	cmd.Stdout = &outputBuf
 	cmd.Stderr = &outputBuf
 
-	err := cmd.Run()
+	err := runCommand(cmd)
 	output := outputBuf.Bytes()
 
 	if err != nil {
@@ -62,6 +72,7 @@ func (c *Compiler) CompileDVI(ctx context.Context, ws *Workspace) ([]byte, error
 // dvisvgm を実行し、SVG 文字列を生成して返却する。
 // --fontmap=fontmap.map を適用し、--stdout で標準出力から SVG XML を取得する。
 // 失敗した場合のエラーには、標準エラーを含める。大きな場合は末尾だけになる。
+// ctx が終了した場合は、dvisvgm とその子孫のプロセスを停止する。
 func (c *Compiler) ConvertSVG(ctx context.Context, ws *Workspace) (string, error) {
 	if ws == nil || ws.Dir == "" {
 		return "", fmt.Errorf("無効なワークスペースが指定されました。")
@@ -72,7 +83,7 @@ func (c *Compiler) ConvertSVG(ctx context.Context, ws *Workspace) (string, error
 		cmdName = "dvisvgm"
 	}
 
-	cmd := exec.CommandContext(ctx, cmdName, BuildSVGArgs("")...)
+	cmd := newCommand(ctx, cmdName, BuildSVGArgs("")...)
 	cmd.Dir = ws.Dir
 
 	var stdoutBuf bytes.Buffer
@@ -80,7 +91,7 @@ func (c *Compiler) ConvertSVG(ctx context.Context, ws *Workspace) (string, error
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf
 
-	if err := cmd.Run(); err != nil {
+	if err := runCommand(cmd); err != nil {
 		return "", fmt.Errorf("dvisvgm 実行エラー: %w (stderr: %s)", err, stderrBuf.Bytes())
 	}
 
@@ -90,6 +101,43 @@ func (c *Compiler) ConvertSVG(ctx context.Context, ws *Workspace) (string, error
 	}
 
 	return svgData, nil
+}
+
+// newCommand は、専用のプロセスグループで動くコマンドを作る。
+// ctx が終了した場合は、子孫を含むグループ全体を停止する。
+func newCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		return killProcessGroup(cmd.Process.Pid)
+	}
+	cmd.WaitDelay = pipeWaitDelay
+	return cmd
+}
+
+// runCommand は、newCommand で作ったコマンドを実行する。
+//
+// コマンドが正常に終了した後も子孫が出力の管を握っていた場合は、
+// 残った子孫を停止し、成功とする。
+func runCommand(cmd *exec.Cmd) error {
+	err := cmd.Run()
+	// ErrWaitDelay が返るのは、コマンド自体に失敗が無い場合だけである。
+	if errors.Is(err, exec.ErrWaitDelay) {
+		// 成功の扱いは変えないため、停止の失敗は無視する。
+		_ = killProcessGroup(cmd.Process.Pid)
+		return nil
+	}
+	return err
+}
+
+// killProcessGroup は、pid を ID とするプロセスグループ全体に SIGKILL を送る。
+// グループにプロセスが残っていない場合は os.ErrProcessDone を返す。
+func killProcessGroup(pid int) error {
+	err := syscall.Kill(-pid, syscall.SIGKILL)
+	if errors.Is(err, syscall.ESRCH) {
+		return os.ErrProcessDone
+	}
+	return err
 }
 
 // BuildDVIArgs は CompileDVI が uplatex に渡す引数を返す。
