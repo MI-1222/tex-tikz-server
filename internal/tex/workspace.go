@@ -3,6 +3,7 @@ package tex
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -31,8 +32,11 @@ func (w *Workspace) WriteFile(filename string, data []byte) error {
 	return nil
 }
 
-// PrepareFontmap は指定されたフォントディレクトリからフォントマップおよびフォントファイルを
-// 一時作業ディレクトリ内にシンボリックリンク（失敗時はコピー）で配置する。
+// PrepareFontmap は、指定されたフォントディレクトリのフォントマップとフォントファイルを、
+// 一時作業ディレクトリ内に複製する。
+//
+// リンクを置くと、TeX の \openout がリンク先をたどり、全ジョブが共有するファイルを書き換えられる。
+// そのため、シンボリックリンクもハードリンクも使わない。
 //
 // fontDir が相対パスの場合は、プロセスの作業ディレクトリを基準に、OS と同じ順序で解決する。
 // 空文字列の場合は何も配置しない。
@@ -49,12 +53,12 @@ func (w *Workspace) PrepareFontmap(fontDir string) error {
 	mapSrc := filepath.Join(fontDir, "fontmap.map")
 	if _, err := os.Stat(mapSrc); err == nil {
 		mapDst := filepath.Join(w.Dir, "fontmap.map")
-		if err := linkOrCopy(mapSrc, mapDst); err != nil {
+		if err := copyFile(mapSrc, mapDst); err != nil {
 			return fmt.Errorf("フォントマップの配置に失敗した: %w", err)
 		}
 	}
 
-	// フォントファイル（.otf, .ttf, .ttc）のシンボリックリンク作成
+	// フォントファイル (.otf, .ttf, .ttc) の複製。
 	entries, err := os.ReadDir(fontDir)
 	if err != nil {
 		return fmt.Errorf("フォントディレクトリの読み取りに失敗した: %w", err)
@@ -68,7 +72,7 @@ func (w *Workspace) PrepareFontmap(fontDir string) error {
 		if ext == ".otf" || ext == ".ttf" || ext == ".ttc" {
 			src := filepath.Join(fontDir, entry.Name())
 			dst := filepath.Join(w.Dir, entry.Name())
-			if err := linkOrCopy(src, dst); err != nil {
+			if err := copyFile(src, dst); err != nil {
 				return fmt.Errorf("フォントファイル %s の配置に失敗した: %w", entry.Name(), err)
 			}
 		}
@@ -79,7 +83,6 @@ func (w *Workspace) PrepareFontmap(fontDir string) error {
 
 // resolveFontDir は相対パスのフォントディレクトリを絶対パスにする。絶対パスはそのまま返す。
 //
-// 相対パスのままリンクを作ると、リンクのあるディレクトリを基準に解決されてしまう。
 // filepath.Abs と filepath.Join は .. を文字列として畳むため、シンボリックリンクを経由すると、
 // 別のディレクトリを指す。そこで、連結した結果をそのまま filepath.EvalSymlinks で解決する。
 // 相対パスのディレクトリが存在しない場合はエラーを返す。
@@ -110,21 +113,28 @@ func (w *Workspace) Cleanup() error {
 	return nil
 }
 
-// linkOrCopy はシンボリックリンクを作成し、失敗した場合はファイルのコピーを試行する。
-func linkOrCopy(src, dst string) error {
-	// 既に存在する場合は何もしない
-	if _, err := os.Lstat(dst); err == nil {
-		return nil
-	}
-
-	if err := os.Symlink(src, dst); err == nil {
-		return nil
-	}
-
-	// シンボリックリンクが失敗した場合はファイルコピー
-	data, err := os.ReadFile(src)
+// copyFile は src の内容を、新しいファイル dst に複製する。
+// src がシンボリックリンクの場合は、リンク先の内容を複製する。
+// dst がすでに存在する場合は、上書きせずにエラーを返す。
+func copyFile(src, dst string) (err error) {
+	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(dst, data, 0600)
+	defer func() {
+		_ = in.Close()
+	}()
+
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := out.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+
+	_, err = io.Copy(out, in)
+	return err
 }

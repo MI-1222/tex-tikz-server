@@ -104,6 +104,68 @@ func TestWorkspace_PrepareFontmap(t *testing.T) {
 	}
 }
 
+// TestWorkspace_PrepareFontmap_WriteDoesNotAffectSource は、一時作業ディレクトリのファイルを上書きしても、
+// 全ジョブが共有するフォントディレクトリの内容が変わらないことをテストする。
+// フォントディレクトリのファイルがシンボリックリンクの場合は、リンク先の内容が変わらないことを確かめる。
+func TestWorkspace_PrepareFontmap_WriteDoesNotAffectSource(t *testing.T) {
+	files := map[string]string{
+		"fontmap.map": "dummy map",
+		"font.otf":    "dummy otf",
+		"font.ttf":    "dummy ttf",
+		"font.ttc":    "dummy ttc",
+	}
+
+	fontDir := t.TempDir()
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(fontDir, name), []byte(content), 0600); err != nil {
+			t.Fatalf("ダミーファイル %s の作成エラー: %v", name, err)
+		}
+	}
+	linkTarget := filepath.Join(t.TempDir(), "target.otf")
+	if err := os.WriteFile(linkTarget, []byte("linked otf"), 0600); err != nil {
+		t.Fatalf("リンク先のファイルの作成エラー: %v", err)
+	}
+	if err := os.Symlink(linkTarget, filepath.Join(fontDir, "linked.otf")); err != nil {
+		t.Fatalf("シンボリックリンクの作成エラー: %v", err)
+	}
+	files["linked.otf"] = "linked otf"
+
+	ws, err := NewWorkspace()
+	if err != nil {
+		t.Fatalf("NewWorkspace() の作成エラー: %v", err)
+	}
+	defer func() {
+		_ = ws.Cleanup()
+	}()
+
+	if err := ws.PrepareFontmap(fontDir); err != nil {
+		t.Fatalf("PrepareFontmap() エラー: %v", err)
+	}
+
+	for name, want := range files {
+		// 配置されていないと、上書きが新しいファイルを作るだけになるため、先に内容を確かめる。
+		placed, err := os.ReadFile(filepath.Join(ws.Dir, name))
+		if err != nil {
+			t.Errorf("%s の読み取りに失敗: %v", name, err)
+			continue
+		}
+		if string(placed) != want {
+			t.Errorf("配置した %s の内容が不一致: got %q, want %q", name, placed, want)
+		}
+		// os.WriteFile は、TeX の \openout と同じくリンクをたどって書き込む。
+		if err := os.WriteFile(filepath.Join(ws.Dir, name), []byte("overwritten"), 0600); err != nil {
+			t.Fatalf("%s の上書きに失敗: %v", name, err)
+		}
+		got, err := os.ReadFile(filepath.Join(fontDir, name))
+		if err != nil {
+			t.Fatalf("%s の読み取りに失敗: %v", name, err)
+		}
+		if string(got) != want {
+			t.Errorf("共有の %s の内容が不一致: got %q, want %q", name, got, want)
+		}
+	}
+}
+
 // TestWorkspace_PrepareFontmap_RelativeDir は、相対パスのフォントディレクトリを指定しても、
 // 配置したファイルを一時作業ディレクトリから読めることをテストする。
 func TestWorkspace_PrepareFontmap_RelativeDir(t *testing.T) {
@@ -135,7 +197,7 @@ func TestWorkspace_PrepareFontmap_RelativeDir(t *testing.T) {
 		t.Fatalf("PrepareFontmap() エラー: %v", err)
 	}
 
-	// os.ReadFile はリンクをたどるため、リンク切れなら失敗する。
+	// 解決先を誤ると、配置されないか、内容が一致しない。
 	for name, want := range files {
 		got, err := os.ReadFile(filepath.Join(ws.Dir, name))
 		if err != nil {
