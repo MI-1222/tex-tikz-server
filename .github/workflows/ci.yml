@@ -1,0 +1,88 @@
+# Pull Request と main への push で、静的解析、テスト、生成コード、コンテナを検証する。
+# 外部のアクションは、タグの付け替えの影響を受けないようにコミットの SHA で固定する。
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Pull Request では、同じ Pull Request の古い実行を取り消す。
+# push はコミットごとに分ける。同じグループにすると、待機中の実行が後の実行に置き換わり、
+# 検証されないコミットが残る。
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # TeX を入れない環境のため、描画を伴うテストはスキップされる。
+  # E2E の描画は container ジョブで確認する。
+  # ホストの TeX を直接呼ぶ負荷テストは、どのジョブでも実行されない。
+  go:
+    name: Go
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go mod verify
+      - run: go mod tidy -diff
+      # gofmt は整形が必要でも終了コード 0 を返すため、出力の有無で判定する。
+      - run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "$unformatted"
+            exit 1
+          fi
+      - run: go build ./...
+      - run: go vet ./...
+      - run: make test
+      - run: make test-integration
+
+  # api/openapi.yaml と、追跡している生成コードの一致を確認する。
+  generated:
+    name: Generated code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: go generate ./...
+      # make gen-ts は版を指定せずに取得するため、package-lock.json の版を使う npm script を呼ぶ。
+      - run: npm run gen:ts
+      - run: git diff --exit-code
+
+  # イメージをビルドし、実際の TeX で描画を確認する。
+  container:
+    name: Container
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make docker-build
+      - run: make test-container
+      - run: make test-e2e-docker
+      # 失敗した場合はコンテナが残るため、サーバーのログを出力する。
+      - if: failure()
+        run: docker logs tex-tikz-server-local || true
