@@ -1,17 +1,17 @@
 # tex-tikz-server
 
-TikZ / LaTeX コードを高速かつ安全に SVG 形式へレンダリングする API サーバーです。  
-GCP Cloud Run や Docker コンテナ上での動作に最適化されており、Obsidian プラグインや外部クライアントからマルチプラットフォーム(PC / モバイル)で利用できます。
+TikZ / LaTeX コードを高速に SVG 形式へレンダリングする API サーバーです。  
+GCP Cloud Run や Docker コンテナ上での動作が想定されており、Obsidian プラグインや外部クライアントからマルチプラットフォーム(PC / モバイル)で利用できます。
 
 ---
 
 ## 主な特徴
 
 - **高速 SVG レンダリング**: `uplatex` + `dvisvgm` により TikZ コードをベクター形式(SVG)へダイレクトに変換。
-- **完全な日本語対応**: 原ノ味フォント(HaranoAji)をバンドルし、日本語テキストを含む図形も美しく出力。
-- **SHA-256 LRU インメモリキャッシュ**: 同一コードの再レンダリングをミリ秒単位(< 10ms)で即時返却。
+- **完全な日本語対応**: コンテナの TeX Live に含まれる原ノ味フォント(HaranoAji)で、日本語テキストを含む図形も美しく出力。
+- **SHA-256 LRU インメモリキャッシュ**: 同一コードの再レンダリングは、TeX を実行せずにキャッシュから返却。
 - **スキーマ駆動開発 (OpenAPI 3.1)**: 単一の OpenAPI 定義から Go サーバーコードおよび TypeScript 型定義を自動生成。
-- **セキュアなサンドボックス実行**: コマンド実行時のシェルエスケープ禁止(`-no-shell-escape`)と一時作業領域の完全隔離。
+- **実行の制限**: シェルエスケープの禁止(`-no-shell-escape`)、ジョブごとの一時ディレクトリ、タイムアウト、同時実行数の制限。主な注意点は[安全に関する注意](#安全に関する注意)を参照。
 
 ---
 
@@ -35,7 +35,7 @@ flowchart TD
 
     Client -->|POST /api/v1/render/tikz| Auth
     Auth --> Cache
-    Cache -->|Cache Hit: < 10ms| Client
+    Cache -->|Cache Hit| Client
     Cache -->|Cache Miss| Worker
     Worker --> uplatex
     uplatex -->|DVI| dvisvgm
@@ -50,9 +50,20 @@ flowchart TD
 
 ### Docker Compose で起動
 
+`API_KEY` の設定が必須です。未設定か空の場合、`logs` や `down` を含む `docker compose` のコマンドは失敗します。
+
 ```bash
 # サーバーの起動 (ポート 8080)
-docker compose up -d
+API_KEY=your_secret_key docker compose up -d
+```
+
+コマンドごとの指定を省くには、`.env.example` を `.env` にコピーして `API_KEY` を書き換えます。
+
+`docker compose up` は、作成済みのイメージがあればそれを使い、ソースを更新してもビルドし直しません。ソースを更新した後は、`--build` を付けて作り直してください。
+
+```bash
+# 更新したソースでイメージを作り直して起動
+API_KEY=your_secret_key docker compose up -d --build
 ```
 
 ### Docker コマンドで起動
@@ -65,34 +76,12 @@ docker build -t tex-tikz-server .
 docker run -d -p 8080:8080 -e API_KEY=your_secret_key tex-tikz-server
 ```
 
----
-
-## API 仕様
-
-サーバー起動後、ブラウザで `http://localhost:8080/docs` にアクセスすると、対話型 API ドキュメント(Scalar / Swagger)を確認・検証できます。
-
-### 1. ヘルスチェック
-
-```bash
-curl http://localhost:8080/health
-```
-
-**レスポンス例:**
-```json
-{
-  "status": "ok",
-  "version": "1.1.0"
-}
-```
-
-### 2. TikZ レンダリング
-
-`POST /api/v1/render/tikz` に TikZ コードを送信します(認証ヘッダー `X-API-Key` が必須です)。
+### 動作確認
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/render/tikz \
   -H "Content-Type: application/json" \
-  -H "X-API-Key: dev_secret_key_12345" \
+  -H "X-API-Key: your_secret_key" \
   -d '{
     "code": "\\begin{tikzpicture}\n\\draw[thick, fill=blue!20] (0,0) circle (1.5cm);\n\\node at (0,0) {日本語テスト};\n\\end{tikzpicture}",
     "format": "svg",
@@ -100,77 +89,33 @@ curl -X POST http://localhost:8080/api/v1/render/tikz \
   }'
 ```
 
-**リクエストパラメータ:**
-
-| フィールド | 型 | 必須 | デフォルト | 説明 |
-| :--- | :---: | :---: | :---: | :--- |
-| `code` | string | **必須** | - | TikZ コード(`\begin{tikzpicture}...\end{tikzpicture}`) |
-| `format` | string | 任意 | `svg` | 出力フォーマット(現在は `svg` のみ) |
-| `preamble` | string | 任意 | - | 追加の LaTeX パッケージや TikZ ライブラリ指定 |
-| `timeout_ms` | integer | 任意 | `10000` | コンパイルタイムアウト(ミリ秒) |
-
-**レスポンス例 (`200 OK`):**
-```json
-{
-  "status": "success",
-  "format": "svg",
-  "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" ...>...</svg>",
-  "cached": false,
-  "hash": "a1b2c3d4...",
-  "compile_time_ms": 320
-}
-```
+`your_secret_key` は、サーバーの `API_KEY` に設定した値に置き換えてください。
 
 ---
 
-## 環境変数
+## 安全に関する注意
 
-設定は環境変数で行います(`.env.example` を参照)。
+`code` と `preamble` は TeX のソースとして実行します。他人が書いた TikZ を描画する場合も、次の注意が当てはまります。詳しくは[制限事項と注意](docs/limitations.md)を参照してください。
 
-| 変数名 | 必須 | デフォルト値 | 説明 |
-| :--- | :---: | :--- | :--- |
-| `PORT` | 任意 | `8080` | サーバー待受ポート |
-| `API_KEY` | **必須** | - | クライアント認証用 API キー |
-| `CACHE_SIZE` | 任意 | `2000` | インメモリ LRU キャッシュの最大保持件数 |
-| `EXEC_TIMEOUT_SEC` | 任意 | `10` | 1 リクエストあたりの最大コンパイル秒数 |
-| `FONT_DIR` | 任意 | `fonts` | 日本語フォント配置ディレクトリパス |
+- コンテナ内のファイルや、ファイルとしてマウントした秘密の値は、TeX の入力から読み取れます。API キーは、信頼できる利用者にだけ渡してください
+- 応答の SVG は無害化していません。信頼できない入力から作った SVG は、`<img>` で表示するか、無害化してから DOM に挿入してください
+- TeX の入力から、全リクエストが共有するフォントマップを書き換えられます。ほかのリクエストの日本語の描画が崩れることがあります
 
 ---
 
-## 開発・運用コマンド
+## ドキュメント
 
-`Makefile` に各種タスクが定義されています。
-
-```bash
-# OpenAPI スキーマから Go サーバーコードを自動生成
-make gen
-
-# OpenAPI スキーマから TypeScript クライアント型定義を生成
-make gen-ts
-
-# 単体テスト / 結合テスト / E2E テストの実行
-make test
-make test-e2e
-
-# ベンチマーク・負荷テストの実行
-make bench
-
-# コンテナ起動からレンダリングまでの自動検証
-make test-container
-```
+| 文書 | 内容 |
+| :--- | :--- |
+| [API 仕様](docs/api.md) | エンドポイント、リクエスト、応答、エラー |
+| [設定とデプロイ](docs/deployment.md) | 環境変数、GCP Cloud Run へのデプロイ |
+| [制限事項と注意](docs/limitations.md) | 入力の扱い、使えない書き方、出力する SVG、負荷とメモリ、停止 |
+| [開発・運用コマンド](docs/development.md) | `make` のコマンド、テストの条件、コード生成、対応 OS |
 
 ---
 
-## GCP Cloud Run へのデプロイ
+## ライセンス
 
-```bash
-gcloud run deploy tex-tikz-server \
-  --source . \
-  --platform managed \
-  --region asia-northeast1 \
-  --allow-unauthenticated \
-  --set-env-vars API_KEY="your_production_api_key",CACHE_SIZE="5000" \
-  --memory 1Gi \
-  --cpu 1 \
-  --concurrency 10
-```
+[MIT License](LICENSE) です。
+
+コンテナのイメージに導入する Debian のパッケージ(TeX Live、原ノ味フォント、`dvisvgm` など)は、このリポジトリに含まれず、それぞれのライセンスに従います。

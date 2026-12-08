@@ -2,7 +2,7 @@
   "name": "tex-tikz-server",
   "version": "1.1.0",
   "description": "TikZ Rendering Service API用 TypeScript型定義ジェネレーター。",
-  "license": "ISC",
+  "license": "MIT",
   "author": "MI-1222",
   "type": "commonjs",
   "directories": {
