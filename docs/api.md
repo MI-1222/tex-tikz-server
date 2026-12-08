@@ -77,6 +77,6 @@ curl -X POST http://localhost:8080/api/v1/render/tikz \
 | `400` | `INVALID_REQUEST` | JSON の形式の誤り、空の `code`、範囲外の `format` や `timeout_ms` |
 | `401` | `UNAUTHORIZED` | `X-API-Key` が無いか、一致しない |
 | `413` | `PAYLOAD_TOO_LARGE` | リクエスト本文が 1 MiB を超えた |
-| `422` | `COMPILATION_FAILED` | `uplatex` の失敗(主に TeX のコンパイルエラー)。ログの抜粋を `log` に含む |
-| `500` | `INTERNAL_ERROR` | TeX のコマンドを起動できないなど、サーバー側の失敗。原因はサーバーのログに出力 |
+| `422` | `COMPILATION_FAILED` | `uplatex` の失敗(主に TeX のコンパイルエラー)。`dvisvgm` まで成功しても、TeX のログにエラーがある場合も含む。ログの抜粋を `log` に含む |
+| `500` | `INTERNAL_ERROR` | TeX のコマンドを起動できない、`dvisvgm` が失敗したなど。`dvisvgm` の失敗は、原因によらず `500`。原因はサーバーのログに出力 |
 | `504` | `TIMEOUT` | 期限内にレンダリングが終わらなかった |
