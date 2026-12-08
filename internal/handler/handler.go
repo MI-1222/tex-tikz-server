@@ -17,7 +17,7 @@ import (
 )
 
 // ServerVersion は API サーバーのバージョン情報。
-const ServerVersion = "1.0.0"
+const ServerVersion = "1.1.0"
 
 // timeout_ms に指定できる範囲 (ミリ秒)。api/openapi.yaml の minimum と maximum に合わせる。
 const (
