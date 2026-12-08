@@ -757,7 +757,7 @@ func TestRenderTikz_FailureLog(t *testing.T) {
 }
 
 // TestRenderTikz_CompileErrorLog は実際の tex.Engine が main.log から要約を取り出す場合に、
-// ログには最初の ! の行だけが出て、main.log の残りと利用者の入力は出ないことを検証する。
+// ログには要約にしたエラー行だけが出て、main.log の残りと利用者の入力は出ないことを検証する。
 func TestRenderTikz_CompileErrorLog(t *testing.T) {
 	// 入力を含む main.tex を main.log に写し、ログ全体が記録されれば分かるようにする。
 	fakeUplatex := filepath.Join(t.TempDir(), "uplatex")

@@ -40,7 +40,7 @@ func NewCompiler() *Compiler {
 // 環境変数は childEnv で絞る。
 //
 // 返すのは標準出力と標準エラーをまとめた内容で、失敗した場合も返す。
-// 大きな出力は末尾だけを保持し、最初の ! 行が末尾に残らない場合はその行を前に置く。
+// 大きな出力は末尾だけを保持し、最初のエラー行が末尾に残らない場合はその行を前に置く。
 //
 // ctx が終了した場合は、uplatex とその子孫のプロセスを停止する。
 func (c *Compiler) CompileDVI(ctx context.Context, ws *Workspace) ([]byte, error) {
